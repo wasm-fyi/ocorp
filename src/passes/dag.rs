@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use rand::Rng;
 
-use crate::ir::{ModuleIR, MvpOp};
+use crate::ir::{MemArg, ModuleIR, MvpOp};
 use crate::passes::cfg_locals::{find_if_parts, find_matching_end};
 use crate::passes::Level;
 use crate::rng::derive_rng;
@@ -357,6 +357,9 @@ fn process_straight_line(
                     Stmt::StackVal(e) => diversify_expr(e, loop_depth, level, strict_nan, rng),
                 }
             }
+            if level != Level::Safe && loop_depth == 0 {
+                split_proven_mem_offsets(stmts, rng);
+            }
             if level != Level::Safe && stmts.len() >= 2 && stmts.len() <= 64 {
                 schedule_stmts_kahn(stmts, rng);
             }
@@ -639,6 +642,125 @@ fn negate_int_cmp_expr(op: &MvpOp) -> Option<MvpOp> {
         I64GtU => I64LeU, I64LeU => I64GtU,
         _ => return None,
     })
+}
+
+fn memarg_mut(op: &mut MvpOp) -> Option<&mut MemArg> {
+    use MvpOp::*;
+    match op {
+        I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m)
+        | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m)
+        | I64Load8S(m) | I64Load8U(m) | I64Load16S(m) | I64Load16U(m)
+        | I64Load32S(m) | I64Load32U(m)
+        | I32Store(m) | I64Store(m) | F32Store(m) | F64Store(m)
+        | I32Store8(m) | I32Store16(m)
+        | I64Store8(m) | I64Store16(m) | I64Store32(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// Dominating-access-proven & constant-pointer Wasm32 address-offset splitting (loop_depth == 0 only).
+/// Never introduces 32-bit wraparound or large static offsets past guard-page thresholds.
+fn split_proven_mem_offsets(stmts: &mut [Stmt], rng: &mut impl Rng) {
+    let mut proven_max_off: HashMap<u32, u32> = HashMap::new();
+
+    fn visit_expr(e: &mut Expr, proven: &mut HashMap<u32, u32>, rng: &mut impl Rng) {
+        for a in &mut e.args {
+            visit_expr(a, proven, rng);
+        }
+        // Invalidate any local written by local.tee inside this expr
+        if let MvpOp::LocalTee(l) = e.op {
+            proven.remove(&l);
+        }
+        if let Some(m) = memarg_mut(&mut e.op) {
+            let k = m.offset;
+            if k > 0 && k <= 16384 && !e.args.is_empty() {
+                // Case 1: Constant pointer (0 extra instructions, 100% sound if c + d < 2^32)
+                if let MvpOp::I32Const(c) = e.args[0].op {
+                    let c_u64 = (c as u32) as u64;
+                    let max_d = (k as u64).min(u32::MAX as u64 - c_u64) as u32;
+                    if max_d >= 1 && rng.gen_bool(0.45) {
+                        let d = rng.gen_range(1..=max_d);
+                        e.args[0].op = MvpOp::I32Const((c as u32).wrapping_add(d) as i32);
+                        m.offset = k - d;
+                    }
+                } else if let MvpOp::LocalGet(base) = e.args[0].op {
+                    // Case 2: Dominating earlier access on the same base local proved base + k_dom < 2^32
+                    if let Some(&k_dom) = proven.get(&base) {
+                        let max_d = k.min(k_dom);
+                        if max_d >= 4 && rng.gen_bool(0.35) {
+                            let d = rng.gen_range(1..=max_d);
+                            let base_expr = e.args[0].clone();
+                            let eff = base_expr.eff.clone();
+                            e.args[0] = Expr {
+                                op: MvpOp::I32Add,
+                                args: vec![
+                                    base_expr,
+                                    Expr::leaf(MvpOp::I32Const(d as i32), Effects::default()),
+                                ],
+                                eff,
+                            };
+                            m.offset = k - d;
+                        }
+                    }
+                    // Record that base + k did not trap (valid for subsequent accesses in this block)
+                    proven.entry(base).and_modify(|v| *v = (*v).max(k)).or_insert(k);
+                }
+            } else if k == 0 && !e.args.is_empty() {
+                if let MvpOp::LocalGet(base) = e.args[0].op {
+                    proven.entry(base).or_insert(0);
+                }
+            }
+        }
+    }
+
+    for stmt in stmts.iter_mut() {
+        match stmt {
+            Stmt::Effect { op, args, eff } => {
+                for a in args.iter_mut() {
+                    visit_expr(a, &mut proven_max_off, rng);
+                }
+                if let Some(m) = memarg_mut(op) {
+                    let k = m.offset;
+                    if k > 0 && k <= 16384 && !args.is_empty() {
+                        if let MvpOp::I32Const(c) = args[0].op {
+                            let c_u64 = (c as u32) as u64;
+                            let max_d = (k as u64).min(u32::MAX as u64 - c_u64) as u32;
+                            if max_d >= 1 && rng.gen_bool(0.45) {
+                                let d = rng.gen_range(1..=max_d);
+                                args[0].op = MvpOp::I32Const((c as u32).wrapping_add(d) as i32);
+                                m.offset = k - d;
+                            }
+                        } else if let MvpOp::LocalGet(base) = args[0].op {
+                            if let Some(&k_dom) = proven_max_off.get(&base) {
+                                let max_d = k.min(k_dom);
+                                if max_d >= 4 && rng.gen_bool(0.35) {
+                                    let d = rng.gen_range(1..=max_d);
+                                    let base_expr = args[0].clone();
+                                    let beff = base_expr.eff.clone();
+                                    args[0] = Expr {
+                                        op: MvpOp::I32Add,
+                                        args: vec![
+                                            base_expr,
+                                            Expr::leaf(MvpOp::I32Const(d as i32), Effects::default()),
+                                        ],
+                                        eff: beff,
+                                    };
+                                    m.offset = k - d;
+                                }
+                            }
+                            proven_max_off.entry(base).and_modify(|v| *v = (*v).max(k)).or_insert(k);
+                        }
+                    }
+                }
+                for l in &eff.writes_locals {
+                    proven_max_off.remove(l);
+                }
+            }
+            Stmt::StackVal(e) => {
+                visit_expr(e, &mut proven_max_off, rng);
+            }
+        }
+    }
 }
 
 /// Seeded Kahn's topological rescheduling over a straight-line basic block's statements.

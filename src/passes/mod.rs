@@ -31,6 +31,10 @@ pub fn diversify(m: &mut ModuleIR, cfg: &Config) {
     cfg_locals::invert_if_else(m, cfg.seed, cfg.level == Level::Safe);
     if cfg.level != Level::Safe {
         cfg_locals::pad_br_tables(m, cfg.seed);
+        cfg_locals::split_local_live_ranges(m, cfg.seed);
+    }
+    if cfg.level == Level::Aggressive {
+        cfg_locals::wrap_cold_blocks(m, cfg.seed);
     }
 
     // 3. Basic-block expression & dependency-DAG passes

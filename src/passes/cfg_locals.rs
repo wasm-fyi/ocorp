@@ -261,5 +261,174 @@ pub fn find_if_parts(ops: &[MvpOp], start: usize) -> (Option<usize>, usize) {
     (else_pos, ops.len() - 1)
 }
 
+/// Bounded non-overlapping local live-range splitting.
+/// Within any straight-line segment (no control-flow ops), if a local `$x` is defined by
+/// `LocalSet($x)`, used 0+ times, and unconditionally redefined by another `LocalSet($x)`
+/// before any control-flow boundary (so the first definition is strictly dead after the
+/// second `LocalSet`), rewrite the first def-use web to a fresh local of the same type.
+/// Capped at `min(32, max(4, num_locals / 3))` added locals per function to avoid SSA bloat.
+pub fn split_local_live_ranges(m: &mut ModuleIR, seed: u64) {
+    for (fi, fb) in m.funcs.iter_mut().enumerate() {
+        let ft = &m.types[fb.type_idx as usize];
+        let num_params = ft.params.len();
+        let mut local_types: Vec<ValType> = ft.params.clone();
+        local_types.extend(fb.flat_locals());
+
+        let max_add = (local_types.len() / 3).clamp(4, 32);
+        let mut added = 0usize;
+        let mut rng = derive_rng(seed, "locals/split_live_ranges", fi as u32);
+
+        let ops_len = fb.ops.len();
+        let mut i = 0usize;
+        while i < ops_len && added < max_add {
+            // Find next straight-line segment (no control-flow ops)
+            while i < ops_len && is_ctrl_op(&fb.ops[i]) {
+                i += 1;
+            }
+            let seg_start = i;
+            while i < ops_len && !is_ctrl_op(&fb.ops[i]) {
+                i += 1;
+            }
+            let seg_end = i;
+            if seg_end - seg_start < 4 {
+                continue;
+            }
+
+            // Scan for killed def-use webs: LocalSet(x) ... (reads of x, no other writes to x) ... LocalSet(x)
+            let mut pos = seg_start;
+            while pos < seg_end && added < max_add {
+                if let MvpOp::LocalSet(x) = fb.ops[pos] {
+                    // Find next write to x in [pos+1 .. seg_end)
+                    let mut next_write = None;
+                    let mut read_count = 0usize;
+                    let mut has_tee = false;
+                    for k in (pos + 1)..seg_end {
+                        match fb.ops[k] {
+                            MvpOp::LocalGet(l) if l == x => read_count += 1,
+                            MvpOp::LocalTee(l) if l == x => {
+                                has_tee = true;
+                                break;
+                            }
+                            MvpOp::LocalSet(l) if l == x => {
+                                next_write = Some(k);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !has_tee && read_count >= 1 {
+                        if let Some(kill_pos) = next_write {
+                            // Verify no read of x happens between pos+1 and kill_pos AFTER kill_pos?
+                            // Not needed: kill_pos itself is a LocalSet(x), which pops its RHS
+                            // BEFORE writing x — wait: if kill_pos's RHS reads x (e.g. `x = x + 1`),
+                            // that LocalGet(x) is at k < kill_pos, which IS part of the web and
+                            // will ALSO be rewritten to fresh_idx! That is 100% sound!
+                            if rng.gen_bool(0.45) {
+                                let ty = local_types[x as usize];
+                                let fresh = fb.add_local(num_params as u32, ty);
+                                local_types.push(ty);
+                                added += 1;
+                                fb.ops[pos] = MvpOp::LocalSet(fresh);
+                                for k in (pos + 1)..kill_pos {
+                                    if let MvpOp::LocalGet(l) = &mut fb.ops[k] {
+                                        if *l == x {
+                                            *l = fresh;
+                                        }
+                                    }
+                                }
+                                pos = kill_pos;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                pos += 1;
+            }
+        }
+    }
+}
+
+fn is_ctrl_op(op: &MvpOp) -> bool {
+    matches!(
+        op,
+        MvpOp::Unreachable
+            | MvpOp::Block(_)
+            | MvpOp::Loop(_)
+            | MvpOp::If(_)
+            | MvpOp::Else
+            | MvpOp::End
+            | MvpOp::Br(_)
+            | MvpOp::BrIf(_)
+            | MvpOp::BrTable { .. }
+            | MvpOp::Return
+    )
+}
+
+/// Aggressive-only: wrap selected non-branching straight-line statement spans at `loop_depth == 0`
+/// in an empty `block ... end`. Zero runtime overhead, diversifies CFG block structure.
+pub fn wrap_cold_blocks(m: &mut ModuleIR, seed: u64) {
+    for (fi, fb) in m.funcs.iter_mut().enumerate() {
+        let mut rng = derive_rng(seed, "cfg/wrap_cold_blocks", fi as u32);
+        let ops = std::mem::take(&mut fb.ops);
+        fb.ops = wrap_cold_slice(&ops, 0, &mut rng);
+    }
+}
+
+fn wrap_cold_slice(ops: &[MvpOp], loop_depth: u16, rng: &mut impl Rng) -> Vec<MvpOp> {
+    let mut out = Vec::with_capacity(ops.len());
+    let mut i = 0;
+    while i < ops.len() {
+        match &ops[i] {
+            MvpOp::Block(bt) => {
+                let end = find_matching_end(ops, i);
+                out.push(MvpOp::Block(*bt));
+                out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth, rng));
+                out.push(MvpOp::End);
+                i = end + 1;
+            }
+            MvpOp::Loop(bt) => {
+                let end = find_matching_end(ops, i);
+                out.push(MvpOp::Loop(*bt));
+                out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth + 1, rng));
+                out.push(MvpOp::End);
+                i = end + 1;
+            }
+            MvpOp::If(bt) => {
+                let (else_pos, end) = find_if_parts(ops, i);
+                out.push(MvpOp::If(*bt));
+                if let Some(ep) = else_pos {
+                    out.extend(wrap_cold_slice(&ops[i + 1..ep], loop_depth, rng));
+                    out.push(MvpOp::Else);
+                    out.extend(wrap_cold_slice(&ops[ep + 1..end], loop_depth, rng));
+                } else {
+                    out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth, rng));
+                }
+                out.push(MvpOp::End);
+                i = end + 1;
+            }
+            other => {
+                // Only wrap isolated self-contained LocalSet(const) / Nop sequences at depth 0?
+                // Even cleaner: wrap any `I32Const(_); LocalSet(_)` pair at depth 0 (guaranteed stack-neutral, zero branches!).
+                if loop_depth == 0
+                    && i + 1 < ops.len()
+                    && matches!(other, MvpOp::I32Const(_) | MvpOp::I64Const(_) | MvpOp::F32Const(_) | MvpOp::F64Const(_))
+                    && matches!(ops[i + 1], MvpOp::LocalSet(_))
+                    && rng.gen_bool(0.25)
+                {
+                    out.push(MvpOp::Block(crate::ir::BlockType::Empty));
+                    out.push(other.clone());
+                    out.push(ops[i + 1].clone());
+                    out.push(MvpOp::End);
+                    i += 2;
+                } else {
+                    out.push(other.clone());
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[allow(dead_code)]
 fn _keep_valtype(_: ValType) {}
