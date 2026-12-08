@@ -232,7 +232,7 @@ fn main() -> Result<()> {
         }
 
         let c = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if c % 10000 == 0 || c == planned {
+        if c.is_multiple_of(10000) || c == planned {
             let secs = t_fuzz.elapsed().as_secs_f64();
             eprintln!(
                 "[{c}/{planned}] {:.1}s ({:.0} runs/sec) failures={}",
