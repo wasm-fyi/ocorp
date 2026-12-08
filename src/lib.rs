@@ -13,7 +13,12 @@ pub fn diversify_bytes(input: &[u8], cfg: &Config, verify: bool) -> Result<(Vec<
     let orig_ir = ir::parse_mvp(input)?;
     let mut out_ir = orig_ir.clone();
     passes::diversify(&mut out_ir, cfg);
-    let out_bytes = ir::encode_mvp(&out_ir, cfg.keep_custom);
+    let leb_pad = match cfg.level {
+        Level::Safe => None,
+        Level::Balanced => Some((cfg.seed, 0.55)),
+        Level::Aggressive => Some((cfg.seed, 0.85)),
+    };
+    let out_bytes = ir::encode_mvp_with_leb(&out_ir, cfg.keep_custom, leb_pad);
 
     if verify {
         ir::validate_mvp(&out_bytes)?;

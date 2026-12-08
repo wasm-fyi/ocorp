@@ -4,6 +4,40 @@ use rand::Rng;
 use crate::ir::{ModuleIR, MvpOp, ValType};
 use crate::rng::derive_rng;
 
+/// Prepend 1..=5 unused dead locals before body locals so every body local index
+/// shifts by a random delta (even on functions with only 1 body local).
+/// 0% steady-state runtime overhead (dead locals are eliminated during SSA lifting).
+pub fn pad_local_prefix(m: &mut ModuleIR, seed: u64) {
+    for (fi, fb) in m.funcs.iter_mut().enumerate() {
+        let num_params = m.types[fb.type_idx as usize].params.len();
+        let existing = fb.flat_locals();
+        if existing.is_empty() {
+            continue;
+        }
+        let mut rng = derive_rng(seed, "locals/pad_prefix", fi as u32);
+        let pad = rng.gen_range(1..=5usize);
+        let all_tys = [ValType::I32, ValType::I64, ValType::F32, ValType::F64];
+        let mut new_locals = Vec::with_capacity(pad + existing.len());
+        for _ in 0..pad {
+            new_locals.push(*all_tys.choose(&mut rng).unwrap());
+        }
+        new_locals.extend_from_slice(&existing);
+        fb.set_flat_locals(&new_locals);
+
+        let delta = pad as u32;
+        for op in &mut fb.ops {
+            match op {
+                MvpOp::LocalGet(l) | MvpOp::LocalSet(l) | MvpOp::LocalTee(l)
+                    if (*l as usize) >= num_params =>
+                {
+                    *l += delta;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Permute body local indices (`num_params..total`) and split/shuffle RLE declaration runs.
 /// 0% steady-state runtime overhead in Cranelift & V8 Turboshaft (lifted to SSA).
 pub fn permute_locals(m: &mut ModuleIR, seed: u64) {

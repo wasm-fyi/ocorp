@@ -216,8 +216,9 @@ fn strict_nan_preserves_non_const_float_order() {
         };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
         let ir = ocorp::ir::parse_mvp(&out).unwrap();
+        let fidx = ir.exports.iter().find(|e| e.name == "f").unwrap().index as usize;
         assert_eq!(
-            ir.funcs[0].ops,
+            ir.funcs[fidx].ops,
             vec![MvpOp::LocalGet(0), MvpOp::LocalGet(1), MvpOp::F32Add]
         );
     }
@@ -263,11 +264,17 @@ fn wasm32_overflow_offset_is_never_split() {
         };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
         let ir = ocorp::ir::parse_mvp(&out).unwrap();
+        let fidx = ir
+            .exports
+            .iter()
+            .find(|e| e.name == "trap_load")
+            .unwrap()
+            .index as usize;
         // Verify effective address (u64(c) + u64(offset)) is STILL >= 2^32!
-        let MvpOp::I32Const(c) = ir.funcs[0].ops[0] else {
+        let MvpOp::I32Const(c) = ir.funcs[fidx].ops[0] else {
             panic!("expected const");
         };
-        let MvpOp::I32Load(ma) = ir.funcs[0].ops[1] else {
+        let MvpOp::I32Load(ma) = ir.funcs[fidx].ops[1] else {
             panic!("expected load");
         };
         let ea = (c as u32) as u64 + ma.offset as u64;

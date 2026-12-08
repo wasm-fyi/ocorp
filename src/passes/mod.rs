@@ -42,9 +42,16 @@ pub fn diversify(m: &mut ModuleIR, cfg: &Config) {
 
     // 4. Local-frame & opcode-shape passes
     cfg_locals::rewrite_local_tees(m, cfg.seed);
+    if cfg.level != Level::Safe {
+        cfg_locals::pad_local_prefix(m, cfg.seed);
+    }
     cfg_locals::permute_locals(m, cfg.seed);
 
     // 5. Module-level structural shuffles
+    if cfg.level != Level::Safe {
+        structural::mask_data_segments(m, cfg.seed);
+        structural::insert_decoy_funcs(m, cfg.seed);
+    }
     structural::shuffle_types(m, cfg.seed, cfg.level == Level::Aggressive);
     structural::permute_functions(m, cfg.seed);
     structural::permute_globals(m, cfg.seed);

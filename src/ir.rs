@@ -1291,6 +1291,18 @@ pub fn parse_mvp(bytes: &[u8]) -> Result<ModuleIR> {
 }
 
 pub fn encode_mvp(m: &ModuleIR, keep_custom: bool) -> Vec<u8> {
+    encode_mvp_with_leb(m, keep_custom, None)
+}
+
+/// Encode `ModuleIR` to strict Wasm 1.0 (MVP) bytes.
+/// When `leb_pad` is `Some((seed, prob))`, randomly pads legal-width ULEB128/SLEB128
+/// immediates in the Code section (up to Wasm 1.0's legal 5-byte u32/i32 and 10-byte i64
+/// limits) — 0% steady-state runtime cost, crushes raw 8/16-byte chunk overlap!
+pub fn encode_mvp_with_leb(
+    m: &ModuleIR,
+    keep_custom: bool,
+    leb_pad: Option<(u64, f64)>,
+) -> Vec<u8> {
     let mut out = enc::Module::new();
 
     if !m.types.is_empty() {
@@ -1419,16 +1431,24 @@ pub fn encode_mvp(m: &ModuleIR, keep_custom: bool) -> Vec<u8> {
     }
 
     if !m.funcs.is_empty() {
-        let mut s = enc::CodeSection::new();
-        for fb in &m.funcs {
-            let mut f = enc::Function::new(fb.local_runs.iter().map(|&(c, t)| (c, t.to_enc())));
-            for op in &fb.ops {
-                op.emit(&mut f);
+        if let Some((seed, prob)) = leb_pad {
+            let code_payload = encode_code_section_padded(&m.funcs, seed, prob);
+            out.section(&enc::RawSection {
+                id: enc::SectionId::Code as u8,
+                data: &code_payload,
+            });
+        } else {
+            let mut s = enc::CodeSection::new();
+            for fb in &m.funcs {
+                let mut f = enc::Function::new(fb.local_runs.iter().map(|&(c, t)| (c, t.to_enc())));
+                for op in &fb.ops {
+                    op.emit(&mut f);
+                }
+                f.instruction(&enc::Instruction::End);
+                s.function(&f);
             }
-            f.instruction(&enc::Instruction::End);
-            s.function(&f);
+            out.section(&s);
         }
-        out.section(&s);
     }
 
     if !m.data.is_empty() {
@@ -1449,4 +1469,223 @@ pub fn encode_mvp(m: &ModuleIR, keep_custom: bool) -> Vec<u8> {
     }
 
     out.finish()
+}
+
+fn write_uleb32_exact(buf: &mut Vec<u8>, mut v: u32, len: usize) {
+    for i in 0..len {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if i + 1 < len {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+    }
+}
+
+fn min_uleb32_len(mut v: u32) -> usize {
+    let mut n = 1;
+    while v >= 0x80 {
+        v >>= 7;
+        n += 1;
+    }
+    n
+}
+
+fn write_uleb32_padded(buf: &mut Vec<u8>, v: u32, rng: &mut impl rand::Rng, prob: f64) {
+    let min_l = min_uleb32_len(v);
+    let target = if min_l < 5 && rng.gen_bool(prob) {
+        let extra = if min_l + 2 <= 5 && rng.gen_bool(0.35) {
+            2
+        } else {
+            1
+        };
+        (min_l + extra).min(5)
+    } else {
+        min_l
+    };
+    write_uleb32_exact(buf, v, target);
+}
+
+fn min_sleb32_len(mut v: i32) -> usize {
+    let mut n = 0;
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        n += 1;
+        let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+        if done {
+            return n;
+        }
+    }
+}
+
+fn write_sleb32_padded(buf: &mut Vec<u8>, mut v: i32, rng: &mut impl rand::Rng, prob: f64) {
+    let min_l = min_sleb32_len(v);
+    let target = if min_l < 5 && rng.gen_bool(prob) {
+        let extra = if min_l + 2 <= 5 && rng.gen_bool(0.35) {
+            2
+        } else {
+            1
+        };
+        (min_l + extra).min(5)
+    } else {
+        min_l
+    };
+    for i in 0..target {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if i + 1 < target {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+    }
+}
+
+fn min_sleb64_len(mut v: i64) -> usize {
+    let mut n = 0;
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        n += 1;
+        let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+        if done {
+            return n;
+        }
+    }
+}
+
+fn write_sleb64_padded(buf: &mut Vec<u8>, mut v: i64, rng: &mut impl rand::Rng, prob: f64) {
+    let min_l = min_sleb64_len(v);
+    let target = if min_l < 10 && rng.gen_bool(prob) {
+        let extra = if min_l + 2 <= 10 && rng.gen_bool(0.35) {
+            2
+        } else {
+            1
+        };
+        (min_l + extra).min(10)
+    } else {
+        min_l
+    };
+    for i in 0..target {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if i + 1 < target {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+    }
+}
+
+fn mem_opcode_and_arg(op: &MvpOp) -> Option<(u8, MemArg)> {
+    use MvpOp::*;
+    Some(match *op {
+        I32Load(m) => (0x28, m),
+        I64Load(m) => (0x29, m),
+        F32Load(m) => (0x2a, m),
+        F64Load(m) => (0x2b, m),
+        I32Load8S(m) => (0x2c, m),
+        I32Load8U(m) => (0x2d, m),
+        I32Load16S(m) => (0x2e, m),
+        I32Load16U(m) => (0x2f, m),
+        I64Load8S(m) => (0x30, m),
+        I64Load8U(m) => (0x31, m),
+        I64Load16S(m) => (0x32, m),
+        I64Load16U(m) => (0x33, m),
+        I64Load32S(m) => (0x34, m),
+        I64Load32U(m) => (0x35, m),
+        I32Store(m) => (0x36, m),
+        I64Store(m) => (0x37, m),
+        F32Store(m) => (0x38, m),
+        F64Store(m) => (0x39, m),
+        I32Store8(m) => (0x3a, m),
+        I32Store16(m) => (0x3b, m),
+        I64Store8(m) => (0x3c, m),
+        I64Store16(m) => (0x3d, m),
+        I64Store32(m) => (0x3e, m),
+        _ => return None,
+    })
+}
+
+fn encode_code_section_padded(funcs: &[FuncBody], seed: u64, prob: f64) -> Vec<u8> {
+    let mut section = Vec::new();
+    let n = funcs.len() as u32;
+    write_uleb32_exact(&mut section, n, min_uleb32_len(n));
+
+    let mut raw_buf = Vec::with_capacity(16);
+    for (fi, fb) in funcs.iter().enumerate() {
+        let mut rng = crate::rng::derive_rng(seed, "encode/leb_pad", fi as u32);
+        let mut f = enc::Function::new(fb.local_runs.iter().map(|&(c, t)| (c, t.to_enc())));
+
+        for op in &fb.ops {
+            raw_buf.clear();
+            match *op {
+                MvpOp::LocalGet(idx) => {
+                    raw_buf.push(0x20);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::LocalSet(idx) => {
+                    raw_buf.push(0x21);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::LocalTee(idx) => {
+                    raw_buf.push(0x22);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::GlobalGet(idx) => {
+                    raw_buf.push(0x23);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::GlobalSet(idx) => {
+                    raw_buf.push(0x24);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::Br(d) => {
+                    raw_buf.push(0x0c);
+                    write_uleb32_padded(&mut raw_buf, d, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::BrIf(d) => {
+                    raw_buf.push(0x0d);
+                    write_uleb32_padded(&mut raw_buf, d, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::Call(idx) => {
+                    raw_buf.push(0x10);
+                    write_uleb32_padded(&mut raw_buf, idx, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::I32Const(v) => {
+                    raw_buf.push(0x41);
+                    write_sleb32_padded(&mut raw_buf, v, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                MvpOp::I64Const(v) => {
+                    raw_buf.push(0x42);
+                    write_sleb64_padded(&mut raw_buf, v, &mut rng, prob);
+                    f.raw(raw_buf.iter().copied());
+                }
+                _ => {
+                    if let Some((opcode, ma)) = mem_opcode_and_arg(op) {
+                        raw_buf.push(opcode);
+                        write_uleb32_padded(&mut raw_buf, ma.align, &mut rng, prob * 0.5);
+                        write_uleb32_padded(&mut raw_buf, ma.offset, &mut rng, prob);
+                        f.raw(raw_buf.iter().copied());
+                    } else {
+                        op.emit(&mut f);
+                    }
+                }
+            }
+        }
+        f.instruction(&enc::Instruction::End);
+
+        let mut body_bytes = Vec::new();
+        wasm_encoder::Encode::encode(&f, &mut body_bytes);
+        section.extend_from_slice(&body_bytes);
+    }
+    section
 }
