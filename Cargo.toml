@@ -21,6 +21,10 @@ sha2 = "0.10"
 wasm-encoder = "0.221"
 wasmparser = "0.221"
 
+[dev-dependencies]
+rayon = "1.10"
+wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "winch", "runtime", "std"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
