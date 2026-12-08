@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
 use rand::Rng;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::{MemArg, ModuleIR, MvpOp};
 use crate::passes::cfg_locals::{find_if_parts, find_matching_end};
@@ -82,7 +82,11 @@ struct Expr {
 
 impl Expr {
     fn leaf(op: MvpOp, eff: Effects) -> Self {
-        Self { op, args: Vec::new(), eff }
+        Self {
+            op,
+            args: Vec::new(),
+            eff,
+        }
     }
 
     fn node(op: MvpOp, args: Vec<Expr>, mut own_eff: Effects) -> Self {
@@ -120,7 +124,11 @@ impl Expr {
 
 #[derive(Debug, Clone)]
 enum Stmt {
-    Effect { op: MvpOp, args: Vec<Expr>, eff: Effects },
+    Effect {
+        op: MvpOp,
+        args: Vec<Expr>,
+        eff: Effects,
+    },
     StackVal(Expr),
 }
 
@@ -164,15 +172,7 @@ pub fn diversify_basic_blocks(m: &mut ModuleIR, seed: u64, level: Level, strict_
     for (fi, fb) in m.funcs.iter_mut().enumerate() {
         let mut rng = derive_rng(seed, "dag/basic_blocks", fi as u32);
         let ops = std::mem::take(&mut fb.ops);
-        fb.ops = walk_structured(
-            &ops,
-            0,
-            &func_sigs,
-            &type_sigs,
-            level,
-            strict_nan,
-            &mut rng,
-        );
+        fb.ops = walk_structured(&ops, 0, &func_sigs, &type_sigs, level, strict_nan, &mut rng);
     }
 }
 
@@ -193,46 +193,126 @@ fn walk_structured(
         match &ops[i] {
             MvpOp::Block(bt) => {
                 if seg_start < i {
-                    process_straight_line(&ops[seg_start..i], loop_depth, func_sigs, type_sigs, level, strict_nan, rng, &mut out);
+                    process_straight_line(
+                        &ops[seg_start..i],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                        &mut out,
+                    );
                 }
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Block(*bt));
-                out.extend(walk_structured(&ops[i + 1..end], loop_depth, func_sigs, type_sigs, level, strict_nan, rng));
+                out.extend(walk_structured(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    func_sigs,
+                    type_sigs,
+                    level,
+                    strict_nan,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
                 seg_start = i;
             }
             MvpOp::Loop(bt) => {
                 if seg_start < i {
-                    process_straight_line(&ops[seg_start..i], loop_depth, func_sigs, type_sigs, level, strict_nan, rng, &mut out);
+                    process_straight_line(
+                        &ops[seg_start..i],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                        &mut out,
+                    );
                 }
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Loop(*bt));
-                out.extend(walk_structured(&ops[i + 1..end], loop_depth + 1, func_sigs, type_sigs, level, strict_nan, rng));
+                out.extend(walk_structured(
+                    &ops[i + 1..end],
+                    loop_depth + 1,
+                    func_sigs,
+                    type_sigs,
+                    level,
+                    strict_nan,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
                 seg_start = i;
             }
             MvpOp::If(bt) => {
                 if seg_start < i {
-                    process_straight_line(&ops[seg_start..i], loop_depth, func_sigs, type_sigs, level, strict_nan, rng, &mut out);
+                    process_straight_line(
+                        &ops[seg_start..i],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                        &mut out,
+                    );
                 }
                 let (else_pos, end) = find_if_parts(ops, i);
                 out.push(MvpOp::If(*bt));
                 if let Some(ep) = else_pos {
-                    out.extend(walk_structured(&ops[i + 1..ep], loop_depth, func_sigs, type_sigs, level, strict_nan, rng));
+                    out.extend(walk_structured(
+                        &ops[i + 1..ep],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                    ));
                     out.push(MvpOp::Else);
-                    out.extend(walk_structured(&ops[ep + 1..end], loop_depth, func_sigs, type_sigs, level, strict_nan, rng));
+                    out.extend(walk_structured(
+                        &ops[ep + 1..end],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                    ));
                 } else {
-                    out.extend(walk_structured(&ops[i + 1..end], loop_depth, func_sigs, type_sigs, level, strict_nan, rng));
+                    out.extend(walk_structured(
+                        &ops[i + 1..end],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                    ));
                 }
                 out.push(MvpOp::End);
                 i = end + 1;
                 seg_start = i;
             }
-            MvpOp::Br(_) | MvpOp::BrIf(_) | MvpOp::BrTable { .. } | MvpOp::Return | MvpOp::Unreachable => {
+            MvpOp::Br(_)
+            | MvpOp::BrIf(_)
+            | MvpOp::BrTable { .. }
+            | MvpOp::Return
+            | MvpOp::Unreachable => {
                 if seg_start < i {
-                    process_straight_line(&ops[seg_start..i], loop_depth, func_sigs, type_sigs, level, strict_nan, rng, &mut out);
+                    process_straight_line(
+                        &ops[seg_start..i],
+                        loop_depth,
+                        func_sigs,
+                        type_sigs,
+                        level,
+                        strict_nan,
+                        rng,
+                        &mut out,
+                    );
                 }
                 out.push(ops[i].clone());
                 i += 1;
@@ -245,7 +325,16 @@ fn walk_structured(
     }
 
     if seg_start < ops.len() {
-        process_straight_line(&ops[seg_start..], loop_depth, func_sigs, type_sigs, level, strict_nan, rng, &mut out);
+        process_straight_line(
+            &ops[seg_start..],
+            loop_depth,
+            func_sigs,
+            type_sigs,
+            level,
+            strict_nan,
+            rng,
+            &mut out,
+        );
     }
     out
 }
@@ -262,73 +351,101 @@ fn op_sig(
         Nop => (0, 0),
         Drop => (1, 0),
         Select => (3, 1),
-        LocalGet(l) => { e.reads_locals.insert(*l); (0, 1) }
-        LocalSet(l) => { e.writes_locals.insert(*l); (1, 0) }
-        LocalTee(l) => { e.writes_locals.insert(*l); (1, 1) }
-        GlobalGet(_) => { e.reads_global = true; (0, 1) }
-        GlobalSet(_) => { e.writes_global = true; (1, 0) }
+        LocalGet(l) => {
+            e.reads_locals.insert(*l);
+            (0, 1)
+        }
+        LocalSet(l) => {
+            e.writes_locals.insert(*l);
+            (1, 0)
+        }
+        LocalTee(l) => {
+            e.writes_locals.insert(*l);
+            (1, 1)
+        }
+        GlobalGet(_) => {
+            e.reads_global = true;
+            (0, 1)
+        }
+        GlobalSet(_) => {
+            e.writes_global = true;
+            (1, 0)
+        }
         I32Const(_) | I64Const(_) | F32Const(_) | F64Const(_) => (0, 1),
-        MemorySize => { e.reads_mem = true; (0, 1) }
-        MemoryGrow => { e.reads_mem = true; e.writes_mem = true; (1, 1) }
+        MemorySize => {
+            e.reads_mem = true;
+            (0, 1)
+        }
+        MemoryGrow => {
+            e.reads_mem = true;
+            e.writes_mem = true;
+            (1, 1)
+        }
         Call(fidx) => {
             let (p, r) = func_sigs[*fidx as usize];
-            e.reads_mem = true; e.writes_mem = true;
-            e.reads_global = true; e.writes_global = true;
+            e.reads_mem = true;
+            e.writes_mem = true;
+            e.reads_global = true;
+            e.writes_global = true;
             e.may_trap = true;
             (p, r)
         }
         CallIndirect(tidx) => {
             let (p, r) = type_sigs[*tidx as usize];
-            e.reads_mem = true; e.writes_mem = true;
-            e.reads_global = true; e.writes_global = true;
+            e.reads_mem = true;
+            e.writes_mem = true;
+            e.reads_global = true;
+            e.writes_global = true;
             e.may_trap = true;
             (p + 1, r)
         }
-        I32Load(_) | I64Load(_) | F32Load(_) | F64Load(_)
-        | I32Load8S(_) | I32Load8U(_) | I32Load16S(_) | I32Load16U(_)
-        | I64Load8S(_) | I64Load8U(_) | I64Load16S(_) | I64Load16U(_)
-        | I64Load32S(_) | I64Load32U(_) => {
-            e.reads_mem = true; e.may_trap = true; (1, 1)
+        I32Load(_) | I64Load(_) | F32Load(_) | F64Load(_) | I32Load8S(_) | I32Load8U(_)
+        | I32Load16S(_) | I32Load16U(_) | I64Load8S(_) | I64Load8U(_) | I64Load16S(_)
+        | I64Load16U(_) | I64Load32S(_) | I64Load32U(_) => {
+            e.reads_mem = true;
+            e.may_trap = true;
+            (1, 1)
         }
-        I32Store(_) | I64Store(_) | F32Store(_) | F64Store(_)
-        | I32Store8(_) | I32Store16(_)
+        I32Store(_) | I64Store(_) | F32Store(_) | F64Store(_) | I32Store8(_) | I32Store16(_)
         | I64Store8(_) | I64Store16(_) | I64Store32(_) => {
-            e.writes_mem = true; e.may_trap = true; (2, 0)
+            e.writes_mem = true;
+            e.may_trap = true;
+            (2, 0)
         }
         // Trapping binary ops
-        I32DivS | I32DivU | I32RemS | I32RemU
-        | I64DivS | I64DivU | I64RemS | I64RemU => {
-            e.may_trap = true; (2, 1)
+        I32DivS | I32DivU | I32RemS | I32RemU | I64DivS | I64DivU | I64RemS | I64RemU => {
+            e.may_trap = true;
+            (2, 1)
         }
         // Trapping unary conversions
-        I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
-        | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U => {
-            e.may_trap = true; (1, 1)
+        I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U | I64TruncF32S | I64TruncF32U
+        | I64TruncF64S | I64TruncF64U => {
+            e.may_trap = true;
+            (1, 1)
         }
         // Pure unary ops
-        I32Eqz | I64Eqz
-        | I32Clz | I32Ctz | I32Popcnt
-        | I64Clz | I64Ctz | I64Popcnt
-        | F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt
-        | F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt
-        | I32WrapI64 | I64ExtendI32S | I64ExtendI32U
-        | F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F32DemoteF64
-        | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
-        | I32ReinterpretF32 | I64ReinterpretF64 | F32ReinterpretI32 | F64ReinterpretI64 => (1, 1),
+        I32Eqz | I64Eqz | I32Clz | I32Ctz | I32Popcnt | I64Clz | I64Ctz | I64Popcnt | F32Abs
+        | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt | F64Abs | F64Neg
+        | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt | I32WrapI64 | I64ExtendI32S
+        | I64ExtendI32U | F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U
+        | F32DemoteF64 | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U
+        | F64PromoteF32 | I32ReinterpretF32 | I64ReinterpretF64 | F32ReinterpretI32
+        | F64ReinterpretI64 => (1, 1),
         // Pure binary ops
         I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS | I32GeU
         | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS | I64GeU
-        | F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge
-        | F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge
-        | I32Add | I32Sub | I32Mul | I32And | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr
-        | I64Add | I64Sub | I64Mul | I64And | I64Or | I64Xor | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr
-        | F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign
-        | F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => (2, 1),
+        | F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge | F64Eq | F64Ne | F64Lt | F64Gt | F64Le
+        | F64Ge | I32Add | I32Sub | I32Mul | I32And | I32Or | I32Xor | I32Shl | I32ShrS
+        | I32ShrU | I32Rotl | I32Rotr | I64Add | I64Sub | I64Mul | I64And | I64Or | I64Xor
+        | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr | F32Add | F32Sub | F32Mul | F32Div
+        | F32Min | F32Max | F32Copysign | F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max
+        | F64Copysign => (2, 1),
         _ => return None,
     };
     Some((pops, pushes, e))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_straight_line(
     ops: &[MvpOp],
     loop_depth: u16,
@@ -342,32 +459,33 @@ fn process_straight_line(
     let mut stack: Vec<Expr> = Vec::new();
     let mut stmts: Vec<Stmt> = Vec::new();
 
-    let flush = |stack: &mut Vec<Expr>, stmts: &mut Vec<Stmt>, out: &mut Vec<MvpOp>, rng: &mut _| {
-        for expr in stack.drain(..) {
-            stmts.push(Stmt::StackVal(expr));
-        }
-        if !stmts.is_empty() {
-            for s in stmts.iter_mut() {
-                match s {
-                    Stmt::Effect { args, .. } => {
-                        for a in args.iter_mut() {
-                            diversify_expr(a, loop_depth, level, strict_nan, rng);
+    let flush =
+        |stack: &mut Vec<Expr>, stmts: &mut Vec<Stmt>, out: &mut Vec<MvpOp>, rng: &mut _| {
+            for expr in stack.drain(..) {
+                stmts.push(Stmt::StackVal(expr));
+            }
+            if !stmts.is_empty() {
+                for s in stmts.iter_mut() {
+                    match s {
+                        Stmt::Effect { args, .. } => {
+                            for a in args.iter_mut() {
+                                diversify_expr(a, loop_depth, level, strict_nan, rng);
+                            }
                         }
+                        Stmt::StackVal(e) => diversify_expr(e, loop_depth, level, strict_nan, rng),
                     }
-                    Stmt::StackVal(e) => diversify_expr(e, loop_depth, level, strict_nan, rng),
+                }
+                if level != Level::Safe && loop_depth == 0 {
+                    split_proven_mem_offsets(stmts, rng);
+                }
+                if level != Level::Safe && stmts.len() >= 2 && stmts.len() <= 64 {
+                    schedule_stmts_kahn(stmts, rng);
+                }
+                for s in stmts.drain(..) {
+                    s.emit(out);
                 }
             }
-            if level != Level::Safe && loop_depth == 0 {
-                split_proven_mem_offsets(stmts, rng);
-            }
-            if level != Level::Safe && stmts.len() >= 2 && stmts.len() <= 64 {
-                schedule_stmts_kahn(stmts, rng);
-            }
-            for s in stmts.drain(..) {
-                s.emit(out);
-            }
-        }
-    };
+        };
 
     for op in ops {
         let Some((pops, pushes, own_eff)) = op_sig(op, func_sigs, type_sigs) else {
@@ -390,11 +508,19 @@ fn process_straight_line(
             }
             eff.merge(&own_eff);
             if stack.is_empty() {
-                stmts.push(Stmt::Effect { op: op.clone(), args, eff });
+                stmts.push(Stmt::Effect {
+                    op: op.clone(),
+                    args,
+                    eff,
+                });
             } else {
                 // There are live values underneath on the stack; flush cleanly
                 flush(&mut stack, &mut stmts, out, rng);
-                let mut tmp = Stmt::Effect { op: op.clone(), args, eff };
+                let mut tmp = Stmt::Effect {
+                    op: op.clone(),
+                    args,
+                    eff,
+                };
                 if let Stmt::Effect { args: a, .. } = &mut tmp {
                     for x in a.iter_mut() {
                         diversify_expr(x, loop_depth, level, strict_nan, rng);
@@ -433,7 +559,9 @@ fn diversify_expr(
         if e.args[0].op == e.op && e.args[0].args.len() == 2 {
             let can_reassoc = e.args[0].eff.is_pure()
                 && e.args[1].eff.is_pure()
-                && !(loop_depth > 0 && e.args[0].args[0].is_const() && e.args[0].args[1].is_const());
+                && !(loop_depth > 0
+                    && e.args[0].args[0].is_const()
+                    && e.args[0].args[1].is_const());
             if can_reassoc {
                 let c = e.args.pop().unwrap();
                 let mut left = e.args.pop().unwrap();
@@ -442,13 +570,19 @@ fn diversify_expr(
                 let mut bc_eff = Effects::default();
                 bc_eff.merge(&b.eff);
                 bc_eff.merge(&c.eff);
-                let bc = Expr { op: e.op.clone(), args: vec![b, c], eff: bc_eff };
+                let bc = Expr {
+                    op: e.op.clone(),
+                    args: vec![b, c],
+                    eff: bc_eff,
+                };
                 e.args = vec![a, bc];
             }
         } else if e.args[1].op == e.op && e.args[1].args.len() == 2 {
             let can_reassoc = e.args[0].eff.is_pure()
                 && e.args[1].eff.is_pure()
-                && !(loop_depth > 0 && e.args[1].args[0].is_const() && e.args[1].args[1].is_const());
+                && !(loop_depth > 0
+                    && e.args[1].args[0].is_const()
+                    && e.args[1].args[1].is_const());
             if can_reassoc {
                 let mut right = e.args.pop().unwrap();
                 let a = e.args.pop().unwrap();
@@ -457,7 +591,11 @@ fn diversify_expr(
                 let mut ab_eff = Effects::default();
                 ab_eff.merge(&a.eff);
                 ab_eff.merge(&b.eff);
-                let ab = Expr { op: e.op.clone(), args: vec![a, b], eff: ab_eff };
+                let ab = Expr {
+                    op: e.op.clone(),
+                    args: vec![a, b],
+                    eff: ab_eff,
+                };
                 e.args = vec![ab, c];
             }
         }
@@ -546,11 +684,24 @@ fn diversify_expr(
     // 6. Commutative operand/subtree swapping (zero staging locals!)
     if e.args.len() == 2 && can_commute(&e.args[0].eff, &e.args[1].eff) && rng.gen_bool(0.5) {
         let do_swap = match &e.op {
-            MvpOp::I32Add | MvpOp::I32Mul | MvpOp::I32And | MvpOp::I32Or | MvpOp::I32Xor
-            | MvpOp::I32Eq | MvpOp::I32Ne
-            | MvpOp::I64Add | MvpOp::I64Mul | MvpOp::I64And | MvpOp::I64Or | MvpOp::I64Xor
-            | MvpOp::I64Eq | MvpOp::I64Ne
-            | MvpOp::F32Eq | MvpOp::F32Ne | MvpOp::F64Eq | MvpOp::F64Ne => true,
+            MvpOp::I32Add
+            | MvpOp::I32Mul
+            | MvpOp::I32And
+            | MvpOp::I32Or
+            | MvpOp::I32Xor
+            | MvpOp::I32Eq
+            | MvpOp::I32Ne
+            | MvpOp::I64Add
+            | MvpOp::I64Mul
+            | MvpOp::I64And
+            | MvpOp::I64Or
+            | MvpOp::I64Xor
+            | MvpOp::I64Eq
+            | MvpOp::I64Ne
+            | MvpOp::F32Eq
+            | MvpOp::F32Ne
+            | MvpOp::F64Eq
+            | MvpOp::F64Ne => true,
             MvpOp::F32Add | MvpOp::F32Mul | MvpOp::F32Min | MvpOp::F32Max => {
                 if strict_nan || level == Level::Safe {
                     e.args[0].is_finite_f32_const() || e.args[1].is_finite_f32_const()
@@ -583,10 +734,7 @@ fn diversify_expr(
     // 8. `select(v1, v2, c)` -> `select(v2, v1, !c)`
     if matches!(e.op, MvpOp::Select) && e.args.len() == 3 {
         let allow = level != Level::Safe || loop_depth == 0;
-        if allow
-            && can_commute(&e.args[0].eff, &e.args[1].eff)
-            && rng.gen_bool(0.5)
-        {
+        if allow && can_commute(&e.args[0].eff, &e.args[1].eff) && rng.gen_bool(0.5) {
             e.args.swap(0, 1);
             let cond = &mut e.args[2];
             if let Some(neg) = negate_int_cmp_expr(&cond.op) {
@@ -594,7 +742,11 @@ fn diversify_expr(
             } else {
                 let inner = cond.clone();
                 let eff = inner.eff.clone();
-                *cond = Expr { op: MvpOp::I32Eqz, args: vec![inner], eff };
+                *cond = Expr {
+                    op: MvpOp::I32Eqz,
+                    args: vec![inner],
+                    eff,
+                };
             }
         }
     }
@@ -603,26 +755,46 @@ fn diversify_expr(
 fn is_int_assoc(op: &MvpOp) -> bool {
     matches!(
         op,
-        MvpOp::I32Add | MvpOp::I32Mul | MvpOp::I32And | MvpOp::I32Or | MvpOp::I32Xor
-        | MvpOp::I64Add | MvpOp::I64Mul | MvpOp::I64And | MvpOp::I64Or | MvpOp::I64Xor
+        MvpOp::I32Add
+            | MvpOp::I32Mul
+            | MvpOp::I32And
+            | MvpOp::I32Or
+            | MvpOp::I32Xor
+            | MvpOp::I64Add
+            | MvpOp::I64Mul
+            | MvpOp::I64And
+            | MvpOp::I64Or
+            | MvpOp::I64Xor
     )
 }
 
 fn flip_cmp_polarity(op: &MvpOp) -> Option<MvpOp> {
     use MvpOp::*;
     Some(match op {
-        I32LtS => I32GtS, I32GtS => I32LtS,
-        I32LtU => I32GtU, I32GtU => I32LtU,
-        I32LeS => I32GeS, I32GeS => I32LeS,
-        I32LeU => I32GeU, I32GeU => I32LeU,
-        I64LtS => I64GtS, I64GtS => I64LtS,
-        I64LtU => I64GtU, I64GtU => I64LtU,
-        I64LeS => I64GeS, I64GeS => I64LeS,
-        I64LeU => I64GeU, I64GeU => I64LeU,
-        F32Lt => F32Gt, F32Gt => F32Lt,
-        F32Le => F32Ge, F32Ge => F32Le,
-        F64Lt => F64Gt, F64Gt => F64Lt,
-        F64Le => F64Ge, F64Ge => F64Le,
+        I32LtS => I32GtS,
+        I32GtS => I32LtS,
+        I32LtU => I32GtU,
+        I32GtU => I32LtU,
+        I32LeS => I32GeS,
+        I32GeS => I32LeS,
+        I32LeU => I32GeU,
+        I32GeU => I32LeU,
+        I64LtS => I64GtS,
+        I64GtS => I64LtS,
+        I64LtU => I64GtU,
+        I64GtU => I64LtU,
+        I64LeS => I64GeS,
+        I64GeS => I64LeS,
+        I64LeU => I64GeU,
+        I64GeU => I64LeU,
+        F32Lt => F32Gt,
+        F32Gt => F32Lt,
+        F32Le => F32Ge,
+        F32Ge => F32Le,
+        F64Lt => F64Gt,
+        F64Gt => F64Lt,
+        F64Le => F64Ge,
+        F64Ge => F64Le,
         _ => return None,
     })
 }
@@ -630,16 +802,26 @@ fn flip_cmp_polarity(op: &MvpOp) -> Option<MvpOp> {
 fn negate_int_cmp_expr(op: &MvpOp) -> Option<MvpOp> {
     use MvpOp::*;
     Some(match op {
-        I32Eq => I32Ne, I32Ne => I32Eq,
-        I32LtS => I32GeS, I32GeS => I32LtS,
-        I32LtU => I32GeU, I32GeU => I32LtU,
-        I32GtS => I32LeS, I32LeS => I32GtS,
-        I32GtU => I32LeU, I32LeU => I32GtU,
-        I64Eq => I64Ne, I64Ne => I64Eq,
-        I64LtS => I64GeS, I64GeS => I64LtS,
-        I64LtU => I64GeU, I64GeU => I64LtU,
-        I64GtS => I64LeS, I64LeS => I64GtS,
-        I64GtU => I64LeU, I64LeU => I64GtU,
+        I32Eq => I32Ne,
+        I32Ne => I32Eq,
+        I32LtS => I32GeS,
+        I32GeS => I32LtS,
+        I32LtU => I32GeU,
+        I32GeU => I32LtU,
+        I32GtS => I32LeS,
+        I32LeS => I32GtS,
+        I32GtU => I32LeU,
+        I32LeU => I32GtU,
+        I64Eq => I64Ne,
+        I64Ne => I64Eq,
+        I64LtS => I64GeS,
+        I64GeS => I64LtS,
+        I64LtU => I64GeU,
+        I64GeU => I64LtU,
+        I64GtS => I64LeS,
+        I64LeS => I64GtS,
+        I64GtU => I64LeU,
+        I64LeU => I64GtU,
         _ => return None,
     })
 }
@@ -647,13 +829,11 @@ fn negate_int_cmp_expr(op: &MvpOp) -> Option<MvpOp> {
 fn memarg_mut(op: &mut MvpOp) -> Option<&mut MemArg> {
     use MvpOp::*;
     match op {
-        I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m)
-        | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m)
-        | I64Load8S(m) | I64Load8U(m) | I64Load16S(m) | I64Load16U(m)
-        | I64Load32S(m) | I64Load32U(m)
-        | I32Store(m) | I64Store(m) | F32Store(m) | F64Store(m)
-        | I32Store8(m) | I32Store16(m)
-        | I64Store8(m) | I64Store16(m) | I64Store32(m) => Some(m),
+        I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m) | I32Load8S(m) | I32Load8U(m)
+        | I32Load16S(m) | I32Load16U(m) | I64Load8S(m) | I64Load8U(m) | I64Load16S(m)
+        | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) | I32Store(m) | I64Store(m)
+        | F32Store(m) | F64Store(m) | I32Store8(m) | I32Store16(m) | I64Store8(m)
+        | I64Store16(m) | I64Store32(m) => Some(m),
         _ => None,
     }
 }
@@ -703,7 +883,10 @@ fn split_proven_mem_offsets(stmts: &mut [Stmt], rng: &mut impl Rng) {
                         }
                     }
                     // Record that base + k did not trap (valid for subsequent accesses in this block)
-                    proven.entry(base).and_modify(|v| *v = (*v).max(k)).or_insert(k);
+                    proven
+                        .entry(base)
+                        .and_modify(|v| *v = (*v).max(k))
+                        .or_insert(k);
                 }
             } else if k == 0 && !e.args.is_empty() {
                 if let MvpOp::LocalGet(base) = e.args[0].op {
@@ -741,14 +924,20 @@ fn split_proven_mem_offsets(stmts: &mut [Stmt], rng: &mut impl Rng) {
                                         op: MvpOp::I32Add,
                                         args: vec![
                                             base_expr,
-                                            Expr::leaf(MvpOp::I32Const(d as i32), Effects::default()),
+                                            Expr::leaf(
+                                                MvpOp::I32Const(d as i32),
+                                                Effects::default(),
+                                            ),
                                         ],
                                         eff: beff,
                                     };
                                     m.offset = k - d;
                                 }
                             }
-                            proven_max_off.entry(base).and_modify(|v| *v = (*v).max(k)).or_insert(k);
+                            proven_max_off
+                                .entry(base)
+                                .and_modify(|v| *v = (*v).max(k))
+                                .or_insert(k);
                         }
                     }
                 }
@@ -783,7 +972,8 @@ fn schedule_stmts_kahn(stmts: &mut Vec<Stmt>, rng: &mut impl Rng) {
             // Avoid reordering a StackVal ahead of an Effect that might leave stack messy
             // (StackVals must all come after Effects or in exact order relative to other StackVals).
             let must_order = !can_commute(stmts[i].eff(), stmts[j].eff())
-                || (matches!(stmts[i], Stmt::Effect { .. }) && matches!(stmts[j], Stmt::StackVal(_)));
+                || (matches!(stmts[i], Stmt::Effect { .. })
+                    && matches!(stmts[j], Stmt::StackVal(_)));
             if must_order {
                 adj[i].push(j);
                 indeg[j] += 1;
@@ -809,6 +999,9 @@ fn schedule_stmts_kahn(stmts: &mut Vec<Stmt>, rng: &mut impl Rng) {
     if order.len() == n {
         let old = std::mem::take(stmts);
         let mut slots: Vec<Option<Stmt>> = old.into_iter().map(Some).collect();
-        *stmts = order.into_iter().map(|idx| slots[idx].take().unwrap()).collect();
+        *stmts = order
+            .into_iter()
+            .map(|idx| slots[idx].take().unwrap())
+            .collect();
     }
 }

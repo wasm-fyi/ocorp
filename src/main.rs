@@ -92,9 +92,7 @@ fn derive_workload_seed(master_seed: u64, workload_id: &str) -> u64 {
 }
 
 fn run_batch(manifest_path: &Path, out_dir: &Path, cli: &Cli) -> Result<()> {
-    let src_root = manifest_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
+    let src_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let raw = fs::read_to_string(manifest_path)
         .with_context(|| format!("failed to read {}", manifest_path.display()))?;
     let mut manifest: serde_json::Value = serde_json::from_str(&raw)?;
@@ -207,8 +205,8 @@ fn main() -> Result<()> {
         bail!("-o / --output is required in single-file mode");
     };
 
-    let input_bytes = fs::read(input)
-        .with_context(|| format!("failed to read input {}", input.display()))?;
+    let input_bytes =
+        fs::read(input).with_context(|| format!("failed to read input {}", input.display()))?;
 
     let cfg = Config {
         seed: cli.seed,

@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
 use rand::seq::SliceRandom;
 use rand::Rng;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::{ExportKind, FuncType, ModuleIR, MvpOp, ValType};
 use crate::rng::derive_rng;
@@ -79,10 +79,10 @@ pub fn permute_internal_params(m: &mut ModuleIR, seed: u64) {
         fb.type_idx = new_type_idx;
         for op in &mut fb.ops {
             match op {
-                MvpOp::LocalGet(l) | MvpOp::LocalSet(l) | MvpOp::LocalTee(l) => {
-                    if (*l as usize) < k {
-                        *l = old_to_new[*l as usize];
-                    }
+                MvpOp::LocalGet(l) | MvpOp::LocalSet(l) | MvpOp::LocalTee(l)
+                    if (*l as usize) < k =>
+                {
+                    *l = old_to_new[*l as usize];
                 }
                 _ => {}
             }

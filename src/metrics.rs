@@ -1,5 +1,5 @@
-use std::collections::HashSet;
 use serde::Serialize;
+use std::collections::HashSet;
 
 use crate::ir::ModuleIR;
 

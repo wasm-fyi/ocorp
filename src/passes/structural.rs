@@ -118,12 +118,12 @@ pub fn shuffle_types(m: &mut ModuleIR, seed: u64, clone_types: bool) {
     let mut clones_of: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     if clone_types {
         let mut added = 0usize;
-        for i in 0..n {
+        for (i, slot) in clones_of.iter_mut().enumerate().take(n) {
             if added < 32 && rng.gen_bool(0.35) {
                 let new_idx = m.types.len();
                 let ty = m.types[i].clone();
                 m.types.push(ty);
-                clones_of[i].push(new_idx);
+                slot.push(new_idx);
                 added += 1;
             }
         }
@@ -188,7 +188,9 @@ pub fn split_and_shuffle_elems(m: &mut ModuleIR, seed: u64) {
     // Only split/reorder when all elem segments have constant i32 offsets and do not overlap
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for el in &m.elems {
-        let ConstExpr::I32(off) = el.offset else { return; };
+        let ConstExpr::I32(off) = el.offset else {
+            return;
+        };
         let start = (off as u32) as u64;
         let end = start + el.funcs.len() as u64;
         for &(s, e) in &ranges {
@@ -202,7 +204,9 @@ pub fn split_and_shuffle_elems(m: &mut ModuleIR, seed: u64) {
     let mut rng = derive_rng(seed, "structural/split_elems", 0);
     let mut out = Vec::new();
     for el in &m.elems {
-        let ConstExpr::I32(base) = el.offset else { unreachable!() };
+        let ConstExpr::I32(base) = el.offset else {
+            unreachable!()
+        };
         let base_u32 = base as u32;
         let len = el.funcs.len();
         if len >= 6 {
@@ -241,7 +245,9 @@ pub fn split_and_shuffle_data(m: &mut ModuleIR, seed: u64) {
     }
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for d in &m.data {
-        let ConstExpr::I32(off) = d.offset else { return; };
+        let ConstExpr::I32(off) = d.offset else {
+            return;
+        };
         let start = (off as u32) as u64;
         let end = start + d.bytes.len() as u64;
         for &(s, e) in &ranges {
@@ -256,7 +262,9 @@ pub fn split_and_shuffle_data(m: &mut ModuleIR, seed: u64) {
     let max_segments = (m.data.len() * 4).clamp(8, 128);
     let mut out = Vec::new();
     for d in &m.data {
-        let ConstExpr::I32(base) = d.offset else { unreachable!() };
+        let ConstExpr::I32(base) = d.offset else {
+            unreachable!()
+        };
         let base_u32 = base as u32;
         let len = d.bytes.len();
         if len >= 32 && out.len() + 3 < max_segments {

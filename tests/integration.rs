@@ -1,6 +1,6 @@
 use ocorp::ir::{
-    BlockType, ConstExpr, DataSegment, Export, ExportKind, FuncBody, FuncType, GlobalDef, MemArg,
-    MemoryDef, ModuleIR, MvpOp, ValType, encode_mvp, validate_mvp,
+    encode_mvp, validate_mvp, BlockType, ConstExpr, DataSegment, Export, ExportKind, FuncBody,
+    FuncType, GlobalDef, MemArg, MemoryDef, ModuleIR, MvpOp, ValType,
 };
 use ocorp::{diversify_bytes, Config, Level};
 
@@ -22,9 +22,20 @@ fn build_rich_test_module() -> Vec<u8> {
         results: vec![ValType::I32],
     });
 
-    m.memories.push(MemoryDef { min: 1, max: Some(4) });
-    m.globals.push(GlobalDef { val_type: ValType::I32, mutable: true, init: ConstExpr::I32(10) });
-    m.globals.push(GlobalDef { val_type: ValType::I32, mutable: true, init: ConstExpr::I32(20) });
+    m.memories.push(MemoryDef {
+        min: 1,
+        max: Some(4),
+    });
+    m.globals.push(GlobalDef {
+        val_type: ValType::I32,
+        mutable: true,
+        init: ConstExpr::I32(10),
+    });
+    m.globals.push(GlobalDef {
+        val_type: ValType::I32,
+        mutable: true,
+        init: ConstExpr::I32(20),
+    });
     m.data.push(DataSegment {
         offset: ConstExpr::I32(0),
         bytes: (0..64u8).collect(),
@@ -52,9 +63,15 @@ fn build_rich_test_module() -> Vec<u8> {
             MvpOp::I32Const(0),
             MvpOp::LocalSet(4),
             MvpOp::LocalGet(4),
-            MvpOp::I32Load(MemArg { align: 2, offset: 16 }),
+            MvpOp::I32Load(MemArg {
+                align: 2,
+                offset: 16,
+            }),
             MvpOp::LocalGet(4),
-            MvpOp::I32Load(MemArg { align: 2, offset: 8 }),
+            MvpOp::I32Load(MemArg {
+                align: 2,
+                offset: 8,
+            }),
             MvpOp::I32Add,
             MvpOp::LocalTee(5),
             // Call internal 3-param helper
@@ -105,16 +122,24 @@ fn build_rich_test_module() -> Vec<u8> {
     m.funcs.push(FuncBody {
         type_idx: 2,
         local_runs: vec![],
-        ops: vec![
-            MvpOp::LocalGet(0),
-            MvpOp::LocalGet(1),
-            MvpOp::F32Lt,
-        ],
+        ops: vec![MvpOp::LocalGet(0), MvpOp::LocalGet(1), MvpOp::F32Lt],
     });
 
-    m.exports.push(Export { name: "compute".into(), kind: ExportKind::Func, index: 0 });
-    m.exports.push(Export { name: "fcmp".into(), kind: ExportKind::Func, index: 2 });
-    m.exports.push(Export { name: "memory".into(), kind: ExportKind::Memory, index: 0 });
+    m.exports.push(Export {
+        name: "compute".into(),
+        kind: ExportKind::Func,
+        index: 0,
+    });
+    m.exports.push(Export {
+        name: "fcmp".into(),
+        kind: ExportKind::Func,
+        index: 2,
+    });
+    m.exports.push(Export {
+        name: "memory".into(),
+        kind: ExportKind::Memory,
+        index: 0,
+    });
 
     encode_mvp(&m, false)
 }
@@ -125,17 +150,38 @@ fn deterministic_per_seed_and_distinct_across_seeds() {
     validate_mvp(&orig).expect("orig must be valid MVP");
 
     for level in [Level::Safe, Level::Balanced, Level::Aggressive] {
-        let cfg1 = Config { seed: 1001, level, strict_nan: false, keep_custom: false };
-        let cfg2 = Config { seed: 1001, level, strict_nan: false, keep_custom: false };
-        let cfg3 = Config { seed: 2002, level, strict_nan: false, keep_custom: false };
+        let cfg1 = Config {
+            seed: 1001,
+            level,
+            strict_nan: false,
+            keep_custom: false,
+        };
+        let cfg2 = Config {
+            seed: 1001,
+            level,
+            strict_nan: false,
+            keep_custom: false,
+        };
+        let cfg3 = Config {
+            seed: 2002,
+            level,
+            strict_nan: false,
+            keep_custom: false,
+        };
 
         let (out1, m1) = diversify_bytes(&orig, &cfg1, true).unwrap();
         let (out2, _m2) = diversify_bytes(&orig, &cfg2, true).unwrap();
         let (out3, m3) = diversify_bytes(&orig, &cfg3, true).unwrap();
 
         assert_eq!(out1, out2, "same seed must produce byte-identical output");
-        assert_ne!(m1.output_blake3, m3.output_blake3, "different seeds must diverge");
-        assert_ne!(m1.output_blake3, m1.input_blake3, "output must differ from input");
+        assert_ne!(
+            m1.output_blake3, m3.output_blake3,
+            "different seeds must diverge"
+        );
+        assert_ne!(
+            m1.output_blake3, m1.input_blake3,
+            "output must differ from input"
+        );
         validate_mvp(&out1).unwrap();
         validate_mvp(&out3).unwrap();
     }
@@ -153,12 +199,21 @@ fn strict_nan_preserves_non_const_float_order() {
         local_runs: vec![],
         ops: vec![MvpOp::LocalGet(0), MvpOp::LocalGet(1), MvpOp::F32Add],
     });
-    m.exports.push(Export { name: "f".into(), kind: ExportKind::Func, index: 0 });
+    m.exports.push(Export {
+        name: "f".into(),
+        kind: ExportKind::Func,
+        index: 0,
+    });
     let orig = encode_mvp(&m, false);
 
     // Across 20 seeds with strict_nan=true, F32Add(LocalGet(0), LocalGet(1)) must NEVER swap
     for seed in 0..20u64 {
-        let cfg = Config { seed, level: Level::Balanced, strict_nan: true, keep_custom: false };
+        let cfg = Config {
+            seed,
+            level: Level::Balanced,
+            strict_nan: true,
+            keep_custom: false,
+        };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
         let ir = ocorp::ir::parse_mvp(&out).unwrap();
         assert_eq!(
@@ -173,27 +228,53 @@ fn wasm32_overflow_offset_is_never_split() {
     // Load at constant pointer 0xFFFFFFF0 with offset=32 MUST trap in Wasm32 (ea = 0x1_0000_0010).
     // Splitting offset by d=16 would wrap ptr to 0 and load offset=16 (UNSOUND!).
     let mut m = ModuleIR::default();
-    m.types.push(FuncType { params: vec![], results: vec![ValType::I32] });
-    m.memories.push(MemoryDef { min: 1, max: Some(1) });
+    m.types.push(FuncType {
+        params: vec![],
+        results: vec![ValType::I32],
+    });
+    m.memories.push(MemoryDef {
+        min: 1,
+        max: Some(1),
+    });
     m.funcs.push(FuncBody {
         type_idx: 0,
         local_runs: vec![],
         ops: vec![
             MvpOp::I32Const(0xFFFF_FFF0u32 as i32),
-            MvpOp::I32Load(MemArg { align: 2, offset: 32 }),
+            MvpOp::I32Load(MemArg {
+                align: 2,
+                offset: 32,
+            }),
         ],
     });
-    m.exports.push(Export { name: "trap_load".into(), kind: ExportKind::Func, index: 0 });
+    m.exports.push(Export {
+        name: "trap_load".into(),
+        kind: ExportKind::Func,
+        index: 0,
+    });
     let orig = encode_mvp(&m, false);
 
     for seed in 0..30u64 {
-        let cfg = Config { seed, level: Level::Aggressive, strict_nan: false, keep_custom: false };
+        let cfg = Config {
+            seed,
+            level: Level::Aggressive,
+            strict_nan: false,
+            keep_custom: false,
+        };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
         let ir = ocorp::ir::parse_mvp(&out).unwrap();
         // Verify effective address (u64(c) + u64(offset)) is STILL >= 2^32!
-        let MvpOp::I32Const(c) = ir.funcs[0].ops[0] else { panic!("expected const"); };
-        let MvpOp::I32Load(ma) = ir.funcs[0].ops[1] else { panic!("expected load"); };
+        let MvpOp::I32Const(c) = ir.funcs[0].ops[0] else {
+            panic!("expected const");
+        };
+        let MvpOp::I32Load(ma) = ir.funcs[0].ops[1] else {
+            panic!("expected load");
+        };
         let ea = (c as u32) as u64 + ma.offset as u64;
-        assert_eq!(ea, 0xFFFF_FFF0u64 + 32u64, "effective address must never wrap!");
+        assert_eq!(
+            ea,
+            0xFFFF_FFF0u64 + 32u64,
+            "effective address must never wrap!"
+        );
     }
 }

@@ -146,22 +146,34 @@ fn rewrite_if_else_slice(
             MvpOp::Block(bt) => {
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Block(*bt));
-                out.extend(rewrite_if_else_slice(&ops[i + 1..end], loop_depth, only_depth_zero, rng));
+                out.extend(rewrite_if_else_slice(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    only_depth_zero,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
             }
             MvpOp::Loop(bt) => {
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Loop(*bt));
-                out.extend(rewrite_if_else_slice(&ops[i + 1..end], loop_depth + 1, only_depth_zero, rng));
+                out.extend(rewrite_if_else_slice(
+                    &ops[i + 1..end],
+                    loop_depth + 1,
+                    only_depth_zero,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
             }
             MvpOp::If(bt) => {
                 let (else_pos, end) = find_if_parts(ops, i);
                 if let Some(ep) = else_pos {
-                    let then_body = rewrite_if_else_slice(&ops[i + 1..ep], loop_depth, only_depth_zero, rng);
-                    let else_body = rewrite_if_else_slice(&ops[ep + 1..end], loop_depth, only_depth_zero, rng);
+                    let then_body =
+                        rewrite_if_else_slice(&ops[i + 1..ep], loop_depth, only_depth_zero, rng);
+                    let else_body =
+                        rewrite_if_else_slice(&ops[ep + 1..end], loop_depth, only_depth_zero, rng);
                     let allow = !only_depth_zero || loop_depth == 0;
                     if allow && rng.gen_bool(0.5) {
                         // Fuse negation into immediately preceding integer comparison if possible
@@ -191,7 +203,8 @@ fn rewrite_if_else_slice(
                         out.push(MvpOp::End);
                     }
                 } else {
-                    let then_body = rewrite_if_else_slice(&ops[i + 1..end], loop_depth, only_depth_zero, rng);
+                    let then_body =
+                        rewrite_if_else_slice(&ops[i + 1..end], loop_depth, only_depth_zero, rng);
                     out.push(MvpOp::If(*bt));
                     out.extend(then_body);
                     out.push(MvpOp::End);
@@ -411,7 +424,13 @@ fn wrap_cold_slice(ops: &[MvpOp], loop_depth: u16, rng: &mut impl Rng) -> Vec<Mv
                 // Even cleaner: wrap any `I32Const(_); LocalSet(_)` pair at depth 0 (guaranteed stack-neutral, zero branches!).
                 if loop_depth == 0
                     && i + 1 < ops.len()
-                    && matches!(other, MvpOp::I32Const(_) | MvpOp::I64Const(_) | MvpOp::F32Const(_) | MvpOp::F64Const(_))
+                    && matches!(
+                        other,
+                        MvpOp::I32Const(_)
+                            | MvpOp::I64Const(_)
+                            | MvpOp::F32Const(_)
+                            | MvpOp::F64Const(_)
+                    )
                     && matches!(ops[i + 1], MvpOp::LocalSet(_))
                     && rng.gen_bool(0.25)
                 {

@@ -1,5 +1,5 @@
-use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
 /// Domain-separated deterministic PRNG derived from (master_seed, pass_tag, item_idx).
 /// Changing one pass never perturbs the random stream of unrelated passes or functions.
