@@ -651,22 +651,12 @@ fn diversify_expr(
         }
     }
 
-    // 5. Zero-cost bitwise/strength identities:
-    //    `x ^ -1` <-> `-1 - x`  and  `local.get $x << 1` -> `local.get $x + local.get $x`
+    // 5. Zero-cost strength identity:
+    //    `local.get $x << 1` -> `local.get $x + local.get $x` (1-cycle on ARM64/x86-64).
+    //    Note: intentionally avoid rewriting `x ^ -1` -> `-1 - x` because it breaks
+    //    ARM64 `bic` / x86 BMI1 `andn` instruction fusion in Cranelift ISLE.
     if e.args.len() == 2 && rng.gen_bool(0.4) {
         match (&e.op, &e.args[0].op, &e.args[1].op) {
-            (MvpOp::I32Xor, _, MvpOp::I32Const(-1)) => {
-                let x = e.args.remove(0);
-                let c = e.args.remove(0);
-                e.op = MvpOp::I32Sub;
-                e.args = vec![c, x];
-            }
-            (MvpOp::I64Xor, _, MvpOp::I64Const(-1)) => {
-                let x = e.args.remove(0);
-                let c = e.args.remove(0);
-                e.op = MvpOp::I64Sub;
-                e.args = vec![c, x];
-            }
             (MvpOp::I32Shl, MvpOp::LocalGet(_), MvpOp::I32Const(1)) => {
                 let x = e.args[0].clone();
                 e.op = MvpOp::I32Add;
