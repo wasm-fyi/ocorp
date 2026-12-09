@@ -255,6 +255,7 @@ fn wasm32_overflow_offset_is_never_split() {
     });
     let orig = encode_mvp(&m, false);
 
+    let engine = wasmtime::Engine::default();
     for seed in 0..30u64 {
         let cfg = Config {
             seed,
@@ -270,17 +271,32 @@ fn wasm32_overflow_offset_is_never_split() {
             .find(|e| e.name == "trap_load")
             .unwrap()
             .index as usize;
-        // Verify effective address (u64(c) + u64(offset)) is STILL >= 2^32!
-        let MvpOp::I32Const(c) = ir.funcs[fidx].ops[0] else {
-            panic!("expected const");
-        };
-        let MvpOp::I32Load(ma) = ir.funcs[fidx].ops[1] else {
-            panic!("expected load");
-        };
-        let ea = (c as u32) as u64 + ma.offset as u64;
+        // Verify offset was never split past the non-wrapping limit (max_d = 15 => offset >= 17)
+        let load_ma = ir.funcs[fidx]
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                MvpOp::I32Load(ma) => Some(*ma),
+                _ => None,
+            })
+            .expect("expected load");
+        assert!(
+            load_ma.offset >= 17,
+            "offset {} would require 32-bit pointer wrap!",
+            load_ma.offset
+        );
+
+        // And verify execution in Wasmtime still traps with MemoryOutOfBounds
+        let module = wasmtime::Module::new(&engine, &out).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let inst = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let func = inst
+            .get_typed_func::<(), i32>(&mut store, "trap_load")
+            .unwrap();
+        let err = func.call(&mut store, ()).unwrap_err();
         assert_eq!(
-            ea,
-            0xFFFF_FFF0u64 + 32u64,
+            err.downcast_ref::<wasmtime::Trap>(),
+            Some(&wasmtime::Trap::MemoryOutOfBounds),
             "effective address must never wrap!"
         );
     }

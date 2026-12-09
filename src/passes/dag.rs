@@ -478,6 +478,20 @@ fn process_straight_line(
                 if level != Level::Safe && loop_depth == 0 {
                     split_proven_mem_offsets(stmts, rng);
                 }
+                if level != Level::Safe {
+                    for s in stmts.iter_mut() {
+                        match s {
+                            Stmt::Effect { args, .. } => {
+                                for a in args.iter_mut() {
+                                    obfuscate_constants_and_identities(a, loop_depth, level, rng);
+                                }
+                            }
+                            Stmt::StackVal(e) => {
+                                obfuscate_constants_and_identities(e, loop_depth, level, rng);
+                            }
+                        }
+                    }
+                }
                 if level != Level::Safe && stmts.len() >= 2 && stmts.len() <= 64 {
                     schedule_stmts_kahn(stmts, rng);
                 }
@@ -651,11 +665,11 @@ fn diversify_expr(
         }
     }
 
-    // 5. Zero-cost strength identity:
-    //    `local.get $x << 1` -> `local.get $x + local.get $x` (1-cycle on ARM64/x86-64).
-    //    Note: intentionally avoid rewriting `x ^ -1` -> `-1 - x` because it breaks
-    //    ARM64 `bic` / x86 BMI1 `andn` instruction fusion in Cranelift ISLE.
-    if e.args.len() == 2 && rng.gen_bool(0.4) {
+    // 5. Zero-cost strength & equality identities:
+    //    - `local.get $x << 1` -> `local.get $x + local.get $x`
+    //    - `x * 2^k` <-> `x << k` (strength-reduced back by Cranelift/Turboshaft)
+    //    - `i32.eqz(x)` <-> `i32.eq(x, 0)` (and `i64.eqz` <-> `i64.eq(x, 0)`)
+    if e.args.len() == 2 && rng.gen_bool(0.45) {
         match (&e.op, &e.args[0].op, &e.args[1].op) {
             (MvpOp::I32Shl, MvpOp::LocalGet(_), MvpOp::I32Const(1)) => {
                 let x = e.args[0].clone();
@@ -666,6 +680,48 @@ fn diversify_expr(
                 let x = e.args[0].clone();
                 e.op = MvpOp::I64Add;
                 e.args[1] = x;
+            }
+            (MvpOp::I32Mul, _, MvpOp::I32Const(c)) if *c > 1 && (*c as u32).is_power_of_two() => {
+                let k = (*c as u32).trailing_zeros() as i32;
+                e.op = MvpOp::I32Shl;
+                e.args[1].op = MvpOp::I32Const(k);
+            }
+            (MvpOp::I32Shl, _, MvpOp::I32Const(k)) if (1..=30).contains(k) => {
+                e.op = MvpOp::I32Mul;
+                e.args[1].op = MvpOp::I32Const(1i32 << *k);
+            }
+            (MvpOp::I64Mul, _, MvpOp::I64Const(c)) if *c > 1 && (*c as u64).is_power_of_two() => {
+                let k = (*c as u64).trailing_zeros() as i64;
+                e.op = MvpOp::I64Shl;
+                e.args[1].op = MvpOp::I64Const(k);
+            }
+            (MvpOp::I64Shl, _, MvpOp::I64Const(k)) if (1..=62).contains(k) => {
+                e.op = MvpOp::I64Mul;
+                e.args[1].op = MvpOp::I64Const(1i64 << *k);
+            }
+            (MvpOp::I32Eq, _, MvpOp::I32Const(0)) => {
+                let x = e.args.remove(0);
+                e.op = MvpOp::I32Eqz;
+                e.args = vec![x];
+            }
+            (MvpOp::I64Eq, _, MvpOp::I64Const(0)) => {
+                let x = e.args.remove(0);
+                e.op = MvpOp::I64Eqz;
+                e.args = vec![x];
+            }
+            _ => {}
+        }
+    } else if e.args.len() == 1 && rng.gen_bool(0.45) {
+        match &e.op {
+            MvpOp::I32Eqz => {
+                e.op = MvpOp::I32Eq;
+                e.args
+                    .push(Expr::leaf(MvpOp::I32Const(0), Effects::default()));
+            }
+            MvpOp::I64Eqz => {
+                e.op = MvpOp::I64Eq;
+                e.args
+                    .push(Expr::leaf(MvpOp::I64Const(0), Effects::default()));
             }
             _ => {}
         }
@@ -993,5 +1049,349 @@ fn schedule_stmts_kahn(stmts: &mut Vec<Stmt>, rng: &mut impl Rng) {
             .into_iter()
             .map(|idx| slots[idx].take().unwrap())
             .collect();
+    }
+}
+
+/// Compile-time-folded constant materialization obfuscation & cold (`loop_depth == 0`)
+/// zero-cost algebraic identity/involution wrapping.
+///
+/// Cranelift and V8 Turboshaft constant-fold all pure constant trees back into immediate loads
+/// and eliminate cold identities/involutions during SSA optimization (0% steady-state overhead).
+fn obfuscate_constants_and_identities(
+    e: &mut Expr,
+    loop_depth: u16,
+    level: Level,
+    rng: &mut impl Rng,
+) {
+    for a in &mut e.args {
+        obfuscate_constants_and_identities(a, loop_depth, level, rng);
+    }
+
+    let aggressive = level == Level::Aggressive;
+
+    // 1. Constant materialization obfuscation
+    match e.op {
+        MvpOp::I32Const(k) if e.args.is_empty() => {
+            let non_trivial = !(-15..=15).contains(&k);
+            let prob = if non_trivial {
+                if loop_depth == 0 {
+                    if aggressive {
+                        0.85
+                    } else {
+                        0.65
+                    }
+                } else if loop_depth == 1 {
+                    if aggressive {
+                        0.55
+                    } else {
+                        0.30
+                    }
+                } else {
+                    0.0
+                }
+            } else if loop_depth == 0 {
+                if aggressive {
+                    0.50
+                } else {
+                    0.25
+                }
+            } else {
+                0.0
+            };
+
+            if prob > 0.0 && rng.gen_bool(prob) {
+                *e = materialize_i32_const(k, rng);
+                return;
+            }
+        }
+        MvpOp::I64Const(k) if e.args.is_empty() => {
+            let non_trivial = !(-15..=15).contains(&k);
+            let prob = if non_trivial {
+                if loop_depth == 0 {
+                    if aggressive {
+                        0.85
+                    } else {
+                        0.65
+                    }
+                } else if loop_depth == 1 {
+                    if aggressive {
+                        0.55
+                    } else {
+                        0.30
+                    }
+                } else {
+                    0.0
+                }
+            } else if loop_depth == 0 {
+                if aggressive {
+                    0.50
+                } else {
+                    0.25
+                }
+            } else {
+                0.0
+            };
+
+            if prob > 0.0 && rng.gen_bool(prob) {
+                *e = materialize_i64_const(k, rng);
+                return;
+            }
+        }
+        MvpOp::F32Const(bits)
+            if e.args.is_empty() && aggressive && loop_depth == 0 && rng.gen_bool(0.65) =>
+        {
+            let inner = materialize_i32_const(bits as i32, rng);
+            *e = Expr::node(MvpOp::F32ReinterpretI32, vec![inner], Effects::default());
+            return;
+        }
+        MvpOp::F64Const(bits)
+            if e.args.is_empty() && aggressive && loop_depth == 0 && rng.gen_bool(0.65) =>
+        {
+            let inner = materialize_i64_const(bits as i64, rng);
+            *e = Expr::node(MvpOp::F64ReinterpretI64, vec![inner], Effects::default());
+            return;
+        }
+        _ => {}
+    }
+
+    // 2. Cold (loop_depth == 0) zero-cost algebraic identity / involution wrapping
+    if loop_depth == 0 && e.eff.is_pure() {
+        let prob = if aggressive { 0.30 } else { 0.12 };
+        if is_i32_producing_op(&e.op) && rng.gen_bool(prob) {
+            let inner = e.clone();
+            *e = wrap_i32_identity(inner, rng);
+        } else if is_i64_producing_op(&e.op) && rng.gen_bool(prob) {
+            let inner = e.clone();
+            *e = wrap_i64_identity(inner, rng);
+        }
+    }
+}
+
+fn materialize_i32_const(k: i32, rng: &mut impl Rng) -> Expr {
+    match rng.gen_range(0..4u8) {
+        0 => {
+            let m: i32 = rng.gen();
+            Expr::node(
+                MvpOp::I32Xor,
+                vec![
+                    Expr::leaf(MvpOp::I32Const(k ^ m), Effects::default()),
+                    Expr::leaf(MvpOp::I32Const(m), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        1 => {
+            let d: i32 = rng.gen();
+            Expr::node(
+                MvpOp::I32Add,
+                vec![
+                    Expr::leaf(MvpOp::I32Const(k.wrapping_sub(d)), Effects::default()),
+                    Expr::leaf(MvpOp::I32Const(d), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        2 => {
+            let d: i32 = rng.gen();
+            Expr::node(
+                MvpOp::I32Sub,
+                vec![
+                    Expr::leaf(MvpOp::I32Const(k.wrapping_add(d)), Effects::default()),
+                    Expr::leaf(MvpOp::I32Const(d), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        _ => {
+            let r: u32 = rng.gen_range(1..32);
+            Expr::node(
+                MvpOp::I32Rotl,
+                vec![
+                    Expr::leaf(
+                        MvpOp::I32Const((k as u32).rotate_right(r) as i32),
+                        Effects::default(),
+                    ),
+                    Expr::leaf(MvpOp::I32Const(r as i32), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+    }
+}
+
+fn materialize_i64_const(k: i64, rng: &mut impl Rng) -> Expr {
+    match rng.gen_range(0..4u8) {
+        0 => {
+            let m: i64 = rng.gen();
+            Expr::node(
+                MvpOp::I64Xor,
+                vec![
+                    Expr::leaf(MvpOp::I64Const(k ^ m), Effects::default()),
+                    Expr::leaf(MvpOp::I64Const(m), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        1 => {
+            let d: i64 = rng.gen();
+            Expr::node(
+                MvpOp::I64Add,
+                vec![
+                    Expr::leaf(MvpOp::I64Const(k.wrapping_sub(d)), Effects::default()),
+                    Expr::leaf(MvpOp::I64Const(d), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        2 => {
+            let d: i64 = rng.gen();
+            Expr::node(
+                MvpOp::I64Sub,
+                vec![
+                    Expr::leaf(MvpOp::I64Const(k.wrapping_add(d)), Effects::default()),
+                    Expr::leaf(MvpOp::I64Const(d), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+        _ => {
+            let r: u32 = rng.gen_range(1..64);
+            Expr::node(
+                MvpOp::I64Rotl,
+                vec![
+                    Expr::leaf(
+                        MvpOp::I64Const((k as u64).rotate_right(r) as i64),
+                        Effects::default(),
+                    ),
+                    Expr::leaf(MvpOp::I64Const(r as i64), Effects::default()),
+                ],
+                Effects::default(),
+            )
+        }
+    }
+}
+
+fn is_i32_producing_op(op: &MvpOp) -> bool {
+    matches!(
+        op,
+        MvpOp::I32Add
+            | MvpOp::I32Sub
+            | MvpOp::I32Mul
+            | MvpOp::I32And
+            | MvpOp::I32Or
+            | MvpOp::I32Xor
+            | MvpOp::I32Shl
+            | MvpOp::I32ShrS
+            | MvpOp::I32ShrU
+            | MvpOp::I32Rotl
+            | MvpOp::I32Rotr
+            | MvpOp::I32Clz
+            | MvpOp::I32Ctz
+            | MvpOp::I32Popcnt
+            | MvpOp::I32WrapI64
+    )
+}
+
+fn is_i64_producing_op(op: &MvpOp) -> bool {
+    matches!(
+        op,
+        MvpOp::I64Add
+            | MvpOp::I64Sub
+            | MvpOp::I64Mul
+            | MvpOp::I64And
+            | MvpOp::I64Or
+            | MvpOp::I64Xor
+            | MvpOp::I64Shl
+            | MvpOp::I64ShrS
+            | MvpOp::I64ShrU
+            | MvpOp::I64Rotl
+            | MvpOp::I64Rotr
+            | MvpOp::I64Clz
+            | MvpOp::I64Ctz
+            | MvpOp::I64Popcnt
+            | MvpOp::I64ExtendI32S
+            | MvpOp::I64ExtendI32U
+    )
+}
+
+fn wrap_i32_identity(inner: Expr, rng: &mut impl Rng) -> Expr {
+    match rng.gen_range(0..4u8) {
+        0 => {
+            let m: i32 = rng.gen();
+            let first = Expr::node(
+                MvpOp::I32Xor,
+                vec![inner, Expr::leaf(MvpOp::I32Const(m), Effects::default())],
+                Effects::default(),
+            );
+            Expr::node(
+                MvpOp::I32Xor,
+                vec![first, Expr::leaf(MvpOp::I32Const(m), Effects::default())],
+                Effects::default(),
+            )
+        }
+        1 => {
+            let d: i32 = rng.gen();
+            let first = Expr::node(
+                MvpOp::I32Add,
+                vec![inner, Expr::leaf(MvpOp::I32Const(d), Effects::default())],
+                Effects::default(),
+            );
+            Expr::node(
+                MvpOp::I32Sub,
+                vec![first, Expr::leaf(MvpOp::I32Const(d), Effects::default())],
+                Effects::default(),
+            )
+        }
+        2 => Expr::node(
+            MvpOp::I32Or,
+            vec![inner, Expr::leaf(MvpOp::I32Const(0), Effects::default())],
+            Effects::default(),
+        ),
+        _ => Expr::node(
+            MvpOp::I32And,
+            vec![inner, Expr::leaf(MvpOp::I32Const(-1), Effects::default())],
+            Effects::default(),
+        ),
+    }
+}
+
+fn wrap_i64_identity(inner: Expr, rng: &mut impl Rng) -> Expr {
+    match rng.gen_range(0..4u8) {
+        0 => {
+            let m: i64 = rng.gen();
+            let first = Expr::node(
+                MvpOp::I64Xor,
+                vec![inner, Expr::leaf(MvpOp::I64Const(m), Effects::default())],
+                Effects::default(),
+            );
+            Expr::node(
+                MvpOp::I64Xor,
+                vec![first, Expr::leaf(MvpOp::I64Const(m), Effects::default())],
+                Effects::default(),
+            )
+        }
+        1 => {
+            let d: i64 = rng.gen();
+            let first = Expr::node(
+                MvpOp::I64Add,
+                vec![inner, Expr::leaf(MvpOp::I64Const(d), Effects::default())],
+                Effects::default(),
+            );
+            Expr::node(
+                MvpOp::I64Sub,
+                vec![first, Expr::leaf(MvpOp::I64Const(d), Effects::default())],
+                Effects::default(),
+            )
+        }
+        2 => Expr::node(
+            MvpOp::I64Or,
+            vec![inner, Expr::leaf(MvpOp::I64Const(0), Effects::default())],
+            Effects::default(),
+        ),
+        _ => Expr::node(
+            MvpOp::I64And,
+            vec![inner, Expr::leaf(MvpOp::I64Const(-1), Effects::default())],
+            Effects::default(),
+        ),
     }
 }

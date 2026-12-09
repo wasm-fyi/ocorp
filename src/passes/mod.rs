@@ -32,9 +32,7 @@ pub fn diversify(m: &mut ModuleIR, cfg: &Config) {
     if cfg.level != Level::Safe {
         cfg_locals::pad_br_tables(m, cfg.seed);
         cfg_locals::split_local_live_ranges(m, cfg.seed);
-    }
-    if cfg.level == Level::Aggressive {
-        cfg_locals::wrap_cold_blocks(m, cfg.seed);
+        cfg_locals::wrap_cold_blocks(m, cfg.seed, cfg.level == Level::Aggressive);
     }
 
     // 3. Basic-block expression & dependency-DAG passes
@@ -55,6 +53,7 @@ pub fn diversify(m: &mut ModuleIR, cfg: &Config) {
     structural::shuffle_types(m, cfg.seed, cfg.level == Level::Aggressive);
     structural::permute_functions(m, cfg.seed);
     structural::permute_globals(m, cfg.seed);
+    structural::shuffle_exports(m, cfg.seed);
     structural::split_and_shuffle_elems(m, cfg.seed);
     structural::split_and_shuffle_data(m, cfg.seed);
 }

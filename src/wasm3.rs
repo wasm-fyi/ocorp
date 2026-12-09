@@ -77,6 +77,8 @@ struct ModuleAnalysis {
     def_func_num_params: Vec<u32>,
     /// True if it is safe to permute defined globals (no global init expr reads a defined global).
     can_permute_globals: bool,
+    /// True if the module contains a DataCountSection (bulk-memory `memory.init`/`data.drop`).
+    has_data_count: bool,
 }
 
 fn analyze_module(bytes: &[u8]) -> Result<ModuleAnalysis> {
@@ -86,6 +88,7 @@ fn analyze_module(bytes: &[u8]) -> Result<ModuleAnalysis> {
     let mut def_func_types: Vec<u32> = Vec::new();
     let mut num_defined_globals = 0u32;
     let mut global_init_refs_defined = false;
+    let mut has_data_count = false;
 
     for payload in wp::Parser::new(0).parse_all(bytes) {
         match payload? {
@@ -132,6 +135,9 @@ fn analyze_module(bytes: &[u8]) -> Result<ModuleAnalysis> {
                     }
                 }
             }
+            wp::Payload::DataCountSection { .. } => {
+                has_data_count = true;
+            }
             _ => {}
         }
     }
@@ -148,6 +154,7 @@ fn analyze_module(bytes: &[u8]) -> Result<ModuleAnalysis> {
         num_defined_globals,
         def_func_num_params,
         can_permute_globals: !global_init_refs_defined,
+        has_data_count,
     })
 }
 
@@ -275,6 +282,123 @@ impl Reencode for Wasm3Reencoder {
             let gty = self.global_type(g.ty)?;
             let init = self.const_expr(g.init_expr)?;
             globals.global(gty, &init);
+        }
+        Ok(())
+    }
+
+    fn parse_export_section(
+        &mut self,
+        exports: &mut enc::ExportSection,
+        section: wp::ExportSectionReader<'_>,
+    ) -> Result<(), reencode::Error<Self::Error>> {
+        let mut items: Vec<(String, enc::ExportKind, u32)> = Vec::new();
+        for exp in section {
+            let exp = exp?;
+            let kind = self.export_kind(exp.kind)?;
+            let idx = match exp.kind {
+                wp::ExternalKind::Func | wp::ExternalKind::FuncExact => {
+                    self.function_index(exp.index)?
+                }
+                wp::ExternalKind::Table => self.table_index(exp.index)?,
+                wp::ExternalKind::Memory => self.memory_index(exp.index)?,
+                wp::ExternalKind::Global => self.global_index(exp.index)?,
+                wp::ExternalKind::Tag => self.tag_index(exp.index)?,
+            };
+            items.push((exp.name.to_string(), kind, idx));
+        }
+        if items.len() >= 2 {
+            let mut rng = derive_rng(self.cfg.seed, "wasm3/shuffle_exports", 0);
+            items.shuffle(&mut rng);
+        }
+        for (name, kind, idx) in items {
+            exports.export(&name, kind, idx);
+        }
+        Ok(())
+    }
+
+    fn parse_data_section(
+        &mut self,
+        data_sec: &mut enc::DataSection,
+        section: wp::DataSectionReader<'_>,
+    ) -> Result<(), reencode::Error<Self::Error>> {
+        if self.analysis.has_data_count {
+            return reencode::utils::parse_data_section(self, data_sec, section);
+        }
+        let mut raw_segs: Vec<wp::Data<'_>> = Vec::new();
+        for d in section {
+            raw_segs.push(d?);
+        }
+        // Check if every segment is active with a simple i32.const offset and non-overlapping
+        let mut parsed: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(raw_segs.len());
+        let mut ranges: Vec<(u32, u64, u64)> = Vec::new();
+        let mut all_simple_active = !raw_segs.is_empty();
+        for seg in &raw_segs {
+            match &seg.kind {
+                wp::DataKind::Active {
+                    memory_index,
+                    offset_expr,
+                } => {
+                    let mut ops = offset_expr.get_operators_reader();
+                    let first = ops.read()?;
+                    let second = ops.read()?;
+                    if let (wp::Operator::I32Const { value }, wp::Operator::End) = (first, second) {
+                        let start = (value as u32) as u64;
+                        let end = start + seg.data.len() as u64;
+                        if end <= u32::MAX as u64
+                            && !ranges
+                                .iter()
+                                .any(|&(m, s, e)| m == *memory_index && start < e && s < end)
+                        {
+                            ranges.push((*memory_index, start, end));
+                            parsed.push((*memory_index, value as u32, seg.data.to_vec()));
+                        } else {
+                            all_simple_active = false;
+                            break;
+                        }
+                    } else {
+                        all_simple_active = false;
+                        break;
+                    }
+                }
+                wp::DataKind::Passive => {
+                    all_simple_active = false;
+                    break;
+                }
+            }
+        }
+        if !all_simple_active {
+            for seg in raw_segs {
+                self.parse_data(data_sec, seg)?;
+            }
+            return Ok(());
+        }
+
+        let mut rng = derive_rng(self.cfg.seed, "wasm3/split_data", 0);
+        let mut pieces: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+        for (mem_idx, base, bytes) in parsed {
+            let mem_idx = self.memory_index(mem_idx)?;
+            if bytes.len() >= 16 {
+                let mut pos = 0usize;
+                let max_splits = 6usize;
+                let mut count = 0usize;
+                while pos < bytes.len() {
+                    let rem = bytes.len() - pos;
+                    let take = if count + 1 >= max_splits || rem <= 8 {
+                        rem
+                    } else {
+                        rng.gen_range(4..=(rem / 2).max(4))
+                    };
+                    pieces.push((mem_idx, base + pos as u32, bytes[pos..pos + take].to_vec()));
+                    pos += take;
+                    count += 1;
+                }
+            } else {
+                pieces.push((mem_idx, base, bytes));
+            }
+        }
+        pieces.shuffle(&mut rng);
+        for (mem_idx, off, bytes) in pieces {
+            data_sec.active(mem_idx, &enc::ConstExpr::i32_const(off as i32), bytes);
         }
         Ok(())
     }
@@ -504,8 +628,18 @@ impl Wasm3Reencoder {
             }
         }
 
-        // 5. Peephole algebraic & scalar+SIMD commutative diversification
+        // 4b. Control-flow diversification: if/else inversion + cold opaque-predicate guards
+        instrs = invert_wasm3_if_else(&instrs, 0, self.cfg.level == Level::Safe, &mut rng);
+        if self.cfg.level != Level::Safe {
+            instrs =
+                wrap_wasm3_cold_blocks(&instrs, 0, self.cfg.level == Level::Aggressive, &mut rng);
+        }
+
+        // 5. Peephole algebraic, scalar+SIMD commutative & constant materialization diversification
         instrs = diversify_wasm3_ops(instrs, self.cfg.level, self.cfg.strict_nan, &mut rng);
+        if self.cfg.level != Level::Safe {
+            instrs = obfuscate_wasm3_constants(instrs, self.cfg.level, &mut rng);
+        }
 
         // 6. `local.tee` <-> `local.set` + `local.get` rewriting (sound for ALL Wasm 3.0 types!)
         instrs = rewrite_wasm3_local_tees(instrs, &mut rng);
@@ -639,12 +773,624 @@ fn diversify_wasm3_ops<'a>(
                     i += 2;
                     continue;
                 }
+                // `i32.const 0; i32.eq` -> `i32.eqz` (and `i64`)
+                (I::I32Const(0), I::I32Eq) => {
+                    out.push(I::I32Eqz);
+                    i += 2;
+                    continue;
+                }
+                (I::I64Const(0), I::I64Eq) => {
+                    out.push(I::I64Eqz);
+                    i += 2;
+                    continue;
+                }
+                // `i32.const 2^k; i32.mul` <-> `i32.const k; i32.shl`
+                (I::I32Const(c), I::I32Mul) if *c > 1 && (*c as u32).is_power_of_two() => {
+                    out.push(I::I32Const((*c as u32).trailing_zeros() as i32));
+                    out.push(I::I32Shl);
+                    i += 2;
+                    continue;
+                }
+                (I::I32Const(k), I::I32Shl) if (1..=30).contains(k) => {
+                    out.push(I::I32Const(1i32 << *k));
+                    out.push(I::I32Mul);
+                    i += 2;
+                    continue;
+                }
+                (I::I64Const(c), I::I64Mul) if *c > 1 && (*c as u64).is_power_of_two() => {
+                    out.push(I::I64Const((*c as u64).trailing_zeros() as i64));
+                    out.push(I::I64Shl);
+                    i += 2;
+                    continue;
+                }
+                (I::I64Const(k), I::I64Shl) if (1..=62).contains(k) => {
+                    out.push(I::I64Const(1i64 << *k));
+                    out.push(I::I64Mul);
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        // Pattern 3: `i32.eqz` -> `i32.const 0; i32.eq` (and `i64`)
+        if rng.gen_bool(0.45) {
+            match &ops[i] {
+                I::I32Eqz => {
+                    out.push(I::I32Const(0));
+                    out.push(I::I32Eq);
+                    i += 1;
+                    continue;
+                }
+                I::I64Eqz => {
+                    out.push(I::I64Const(0));
+                    out.push(I::I64Eq);
+                    i += 1;
+                    continue;
+                }
                 _ => {}
             }
         }
 
         out.push(ops[i].clone());
         i += 1;
+    }
+    out
+}
+
+fn is_wasm3_block_opener(ins: &enc::Instruction<'_>) -> bool {
+    matches!(
+        ins,
+        enc::Instruction::Block(_)
+            | enc::Instruction::Loop(_)
+            | enc::Instruction::If(_)
+            | enc::Instruction::TryTable(_, _)
+            | enc::Instruction::Try(_)
+    )
+}
+
+fn find_wasm3_matching_end(ops: &[enc::Instruction<'_>], start: usize) -> usize {
+    let mut depth = 0usize;
+    for (idx, op) in ops.iter().enumerate().skip(start) {
+        if is_wasm3_block_opener(op) {
+            depth += 1;
+        } else if matches!(op, enc::Instruction::End) {
+            depth -= 1;
+            if depth == 0 {
+                return idx;
+            }
+        }
+    }
+    ops.len() - 1
+}
+
+fn find_wasm3_if_parts(ops: &[enc::Instruction<'_>], start: usize) -> (Option<usize>, usize) {
+    let mut depth = 0usize;
+    let mut else_pos = None;
+    for (idx, op) in ops.iter().enumerate().skip(start) {
+        if is_wasm3_block_opener(op) {
+            depth += 1;
+        } else if matches!(op, enc::Instruction::Else) && depth == 1 {
+            else_pos = Some(idx);
+        } else if matches!(op, enc::Instruction::End) {
+            depth -= 1;
+            if depth == 0 {
+                return (else_pos, idx);
+            }
+        }
+    }
+    (else_pos, ops.len() - 1)
+}
+
+fn negate_wasm3_int_cmp<'a>(ins: &enc::Instruction<'a>) -> Option<enc::Instruction<'a>> {
+    use enc::Instruction as I;
+    Some(match ins {
+        I::I32Eq => I::I32Ne,
+        I::I32Ne => I::I32Eq,
+        I::I32LtS => I::I32GeS,
+        I::I32GeS => I::I32LtS,
+        I::I32LtU => I::I32GeU,
+        I::I32GeU => I::I32LtU,
+        I::I32GtS => I::I32LeS,
+        I::I32LeS => I::I32GtS,
+        I::I32GtU => I::I32LeU,
+        I::I32LeU => I::I32GtU,
+        I::I64Eq => I::I64Ne,
+        I::I64Ne => I::I64Eq,
+        I::I64LtS => I::I64GeS,
+        I::I64GeS => I::I64LtS,
+        I::I64LtU => I::I64GeU,
+        I::I64GeU => I::I64LtU,
+        I::I64GtS => I::I64LeS,
+        I::I64LeS => I::I64GtS,
+        I::I64GtU => I::I64LeU,
+        I::I64LeU => I::I64GtU,
+        _ => return None,
+    })
+}
+
+fn invert_wasm3_if_else<'a>(
+    ops: &[enc::Instruction<'a>],
+    loop_depth: u16,
+    only_depth_zero: bool,
+    rng: &mut impl Rng,
+) -> Vec<enc::Instruction<'a>> {
+    use enc::Instruction as I;
+    let mut out = Vec::with_capacity(ops.len());
+    let mut i = 0;
+    while i < ops.len() {
+        match &ops[i] {
+            I::Block(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Block(*bt));
+                out.extend(invert_wasm3_if_else(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    only_depth_zero,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::Loop(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Loop(*bt));
+                out.extend(invert_wasm3_if_else(
+                    &ops[i + 1..end],
+                    loop_depth + 1,
+                    only_depth_zero,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::TryTable(bt, catches) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::TryTable(*bt, catches.clone()));
+                out.extend(invert_wasm3_if_else(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    only_depth_zero,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::If(bt) => {
+                let (else_pos, end) = find_wasm3_if_parts(ops, i);
+                if let Some(ep) = else_pos {
+                    let then_b =
+                        invert_wasm3_if_else(&ops[i + 1..ep], loop_depth, only_depth_zero, rng);
+                    let else_b =
+                        invert_wasm3_if_else(&ops[ep + 1..end], loop_depth, only_depth_zero, rng);
+                    let allow = !only_depth_zero || loop_depth == 0;
+                    if allow && rng.gen_bool(0.5) {
+                        let fused = out
+                            .last()
+                            .and_then(negate_wasm3_int_cmp)
+                            .map(|neg| {
+                                *out.last_mut().unwrap() = neg;
+                            })
+                            .is_some();
+                        if !fused {
+                            out.push(I::I32Eqz);
+                        }
+                        out.push(I::If(*bt));
+                        out.extend(else_b);
+                        out.push(I::Else);
+                        out.extend(then_b);
+                        out.push(I::End);
+                    } else {
+                        out.push(I::If(*bt));
+                        out.extend(then_b);
+                        out.push(I::Else);
+                        out.extend(else_b);
+                        out.push(I::End);
+                    }
+                } else {
+                    let then_b =
+                        invert_wasm3_if_else(&ops[i + 1..end], loop_depth, only_depth_zero, rng);
+                    let allow = !only_depth_zero && matches!(bt, enc::BlockType::Empty);
+                    if allow && rng.gen_bool(0.45) {
+                        let fused = out
+                            .last()
+                            .and_then(negate_wasm3_int_cmp)
+                            .map(|neg| {
+                                *out.last_mut().unwrap() = neg;
+                            })
+                            .is_some();
+                        if !fused {
+                            out.push(I::I32Eqz);
+                        }
+                        out.push(I::If(*bt));
+                        out.push(I::Else);
+                        out.extend(then_b);
+                        out.push(I::End);
+                    } else {
+                        out.push(I::If(*bt));
+                        out.extend(then_b);
+                        out.push(I::End);
+                    }
+                }
+                i = end + 1;
+            }
+            other => {
+                out.push(other.clone());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn emit_wasm3_opaque_bool<'a>(
+    out: &mut Vec<enc::Instruction<'a>>,
+    want_true: bool,
+    rng: &mut impl Rng,
+) {
+    use enc::Instruction as I;
+    let a: i32 = rng.gen();
+    let b: i32 = rng.gen();
+    match rng.gen_range(0..3u8) {
+        0 => {
+            out.push(I::I32Const(a));
+            out.push(I::I32Const(b));
+            out.push(I::I32Xor);
+            out.push(I::I32Const(a ^ b));
+            out.push(if want_true { I::I32Eq } else { I::I32Ne });
+        }
+        1 => {
+            out.push(I::I32Const(a));
+            out.push(I::I32Const(b));
+            out.push(I::I32Add);
+            out.push(I::I32Const(a.wrapping_add(b)));
+            out.push(if want_true { I::I32Eq } else { I::I32Ne });
+        }
+        _ => {
+            out.push(I::I32Const(a));
+            out.push(I::I32Const(1));
+            out.push(I::I32Or);
+            out.push(I::I32Const(1));
+            out.push(I::I32And);
+            if !want_true {
+                out.push(I::I32Eqz);
+            }
+        }
+    }
+}
+
+fn wrap_wasm3_cold_blocks<'a>(
+    ops: &[enc::Instruction<'a>],
+    loop_depth: u16,
+    aggressive: bool,
+    rng: &mut impl Rng,
+) -> Vec<enc::Instruction<'a>> {
+    use enc::Instruction as I;
+    let mut out = Vec::with_capacity(ops.len());
+    let prob = if aggressive { 0.45 } else { 0.22 };
+    let mut i = 0;
+    while i < ops.len() {
+        match &ops[i] {
+            I::Block(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Block(*bt));
+                out.extend(wrap_wasm3_cold_blocks(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    aggressive,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::Loop(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Loop(*bt));
+                out.extend(wrap_wasm3_cold_blocks(
+                    &ops[i + 1..end],
+                    loop_depth + 1,
+                    aggressive,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::TryTable(bt, catches) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::TryTable(*bt, catches.clone()));
+                out.extend(wrap_wasm3_cold_blocks(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    aggressive,
+                    rng,
+                ));
+                out.push(I::End);
+                i = end + 1;
+            }
+            I::If(bt) => {
+                let (else_pos, end) = find_wasm3_if_parts(ops, i);
+                out.push(I::If(*bt));
+                if let Some(ep) = else_pos {
+                    out.extend(wrap_wasm3_cold_blocks(
+                        &ops[i + 1..ep],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
+                    out.push(I::Else);
+                    out.extend(wrap_wasm3_cold_blocks(
+                        &ops[ep + 1..end],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
+                } else {
+                    out.extend(wrap_wasm3_cold_blocks(
+                        &ops[i + 1..end],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
+                }
+                out.push(I::End);
+                i = end + 1;
+            }
+            other => {
+                if loop_depth == 0
+                    && i + 1 < ops.len()
+                    && matches!(
+                        other,
+                        I::I32Const(_)
+                            | I::I64Const(_)
+                            | I::F32Const(_)
+                            | I::F64Const(_)
+                            | I::V128Const(_)
+                            | I::LocalGet(_)
+                    )
+                    && matches!(ops[i + 1], I::LocalSet(_))
+                    && rng.gen_bool(prob)
+                {
+                    match rng.gen_range(0..3u8) {
+                        0 => {
+                            out.push(I::Block(enc::BlockType::Empty));
+                            emit_wasm3_opaque_bool(&mut out, false, rng);
+                            out.push(I::BrIf(0));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(I::End);
+                        }
+                        1 => {
+                            emit_wasm3_opaque_bool(&mut out, true, rng);
+                            out.push(I::If(enc::BlockType::Empty));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(I::Else);
+                            out.push(I::Unreachable);
+                            out.push(I::End);
+                        }
+                        _ => {
+                            out.push(I::Block(enc::BlockType::Empty));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(I::End);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    out.push(other.clone());
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Compile-time-folded constant materialization for scalar + SIMD `v128` constants
+/// and cold (`loop_depth == 0`) zero-cost involution wrapping.
+fn obfuscate_wasm3_constants<'a>(
+    ops: Vec<enc::Instruction<'a>>,
+    level: Level,
+    rng: &mut impl Rng,
+) -> Vec<enc::Instruction<'a>> {
+    use enc::Instruction as I;
+    let aggressive = level == Level::Aggressive;
+    let mut out: Vec<I<'a>> = Vec::with_capacity(ops.len() + ops.len() / 4);
+    let mut block_stack: Vec<bool> = Vec::new(); // true if Loop
+    let mut loop_depth: u16 = 0;
+
+    for ins in ops {
+        match &ins {
+            I::Loop(_) => {
+                block_stack.push(true);
+                loop_depth += 1;
+                out.push(ins);
+                continue;
+            }
+            I::Block(_) | I::If(_) | I::TryTable(_, _) | I::Try(_) => {
+                block_stack.push(false);
+                out.push(ins);
+                continue;
+            }
+            I::End => {
+                if let Some(is_loop) = block_stack.pop() {
+                    if is_loop {
+                        loop_depth = loop_depth.saturating_sub(1);
+                    }
+                }
+                out.push(ins);
+                continue;
+            }
+            _ => {}
+        }
+
+        match ins {
+            I::I32Const(k) => {
+                let non_trivial = !(-15..=15).contains(&k);
+                let prob = if non_trivial {
+                    if loop_depth == 0 {
+                        if aggressive {
+                            0.85
+                        } else {
+                            0.65
+                        }
+                    } else if loop_depth == 1 {
+                        if aggressive {
+                            0.55
+                        } else {
+                            0.30
+                        }
+                    } else {
+                        0.0
+                    }
+                } else if loop_depth == 0 {
+                    if aggressive {
+                        0.45
+                    } else {
+                        0.25
+                    }
+                } else {
+                    0.0
+                };
+                if prob > 0.0 && rng.gen_bool(prob) {
+                    match rng.gen_range(0..3u8) {
+                        0 => {
+                            let m: i32 = rng.gen();
+                            out.push(I::I32Const(k ^ m));
+                            out.push(I::I32Const(m));
+                            out.push(I::I32Xor);
+                        }
+                        1 => {
+                            let d: i32 = rng.gen();
+                            out.push(I::I32Const(k.wrapping_sub(d)));
+                            out.push(I::I32Const(d));
+                            out.push(I::I32Add);
+                        }
+                        _ => {
+                            let r: u32 = rng.gen_range(1..32);
+                            out.push(I::I32Const((k as u32).rotate_right(r) as i32));
+                            out.push(I::I32Const(r as i32));
+                            out.push(I::I32Rotl);
+                        }
+                    }
+                    continue;
+                }
+                out.push(I::I32Const(k));
+            }
+            I::I64Const(k) => {
+                let non_trivial = !(-15..=15).contains(&k);
+                let prob = if non_trivial {
+                    if loop_depth == 0 {
+                        if aggressive {
+                            0.85
+                        } else {
+                            0.65
+                        }
+                    } else if loop_depth == 1 {
+                        if aggressive {
+                            0.55
+                        } else {
+                            0.30
+                        }
+                    } else {
+                        0.0
+                    }
+                } else if loop_depth == 0 {
+                    if aggressive {
+                        0.45
+                    } else {
+                        0.25
+                    }
+                } else {
+                    0.0
+                };
+                if prob > 0.0 && rng.gen_bool(prob) {
+                    match rng.gen_range(0..3u8) {
+                        0 => {
+                            let m: i64 = rng.gen();
+                            out.push(I::I64Const(k ^ m));
+                            out.push(I::I64Const(m));
+                            out.push(I::I64Xor);
+                        }
+                        1 => {
+                            let d: i64 = rng.gen();
+                            out.push(I::I64Const(k.wrapping_sub(d)));
+                            out.push(I::I64Const(d));
+                            out.push(I::I64Add);
+                        }
+                        _ => {
+                            let r: u32 = rng.gen_range(1..64);
+                            out.push(I::I64Const((k as u64).rotate_right(r) as i64));
+                            out.push(I::I64Const(r as i64));
+                            out.push(I::I64Rotl);
+                        }
+                    }
+                    continue;
+                }
+                out.push(I::I64Const(k));
+            }
+            I::V128Const(v) => {
+                let prob = if loop_depth == 0 {
+                    if aggressive {
+                        0.85
+                    } else {
+                        0.65
+                    }
+                } else if loop_depth == 1 {
+                    if aggressive {
+                        0.50
+                    } else {
+                        0.25
+                    }
+                } else {
+                    0.0
+                };
+                if prob > 0.0 && rng.gen_bool(prob) {
+                    let mask: i128 = rng.gen();
+                    out.push(I::V128Const(v ^ mask));
+                    out.push(I::V128Const(mask));
+                    out.push(I::V128Xor);
+                    continue;
+                }
+                out.push(I::V128Const(v));
+            }
+            I::F32Const(f) if aggressive && loop_depth == 0 && rng.gen_bool(0.65) => {
+                let bits = f.bits() as i32;
+                let m: i32 = rng.gen();
+                out.push(I::I32Const(bits ^ m));
+                out.push(I::I32Const(m));
+                out.push(I::I32Xor);
+                out.push(I::F32ReinterpretI32);
+            }
+            I::F64Const(f) if aggressive && loop_depth == 0 && rng.gen_bool(0.65) => {
+                let bits = f.bits() as i64;
+                let m: i64 = rng.gen();
+                out.push(I::I64Const(bits ^ m));
+                out.push(I::I64Const(m));
+                out.push(I::I64Xor);
+                out.push(I::F64ReinterpretI64);
+            }
+            other => {
+                let is_cold_v128 = loop_depth == 0
+                    && matches!(
+                        other,
+                        I::V128Xor
+                            | I::V128And
+                            | I::V128Or
+                            | I::I32x4Add
+                            | I::I32x4Sub
+                            | I::I32x4Mul
+                            | I::I64x2Add
+                            | I::I64x2Sub
+                    );
+                out.push(other);
+                if is_cold_v128 && rng.gen_bool(if aggressive { 0.35 } else { 0.15 }) {
+                    // Double V128Not involution — folds away in Cranelift & Turboshaft
+                    out.push(I::V128Not);
+                    out.push(I::V128Not);
+                }
+            }
+        }
     }
     out
 }

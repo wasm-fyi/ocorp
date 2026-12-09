@@ -63,17 +63,43 @@ const PUBLIC_IDS = [
   'classic/chacha20',
   'classic/lz4-compress',
   'classic/raytrace',
+  'classic/aes128',
+  'classic/blake3',
+  'classic/json-parse',
+  'classic/dgemm',
+  'classic/fft',
+  'classic/nbody',
+  'classic/mandelbrot',
+  'classic/regexp',
+  'classic/sort-quicksort',
+  'classic/base64',
+  'classic/crc32',
+  'classic/astar',
 ];
 
-const scorpManifest = JSON.parse(fs.readFileSync(path.join(SCORP_ROOT, 'manifest.json'), 'utf8'));
+const scorpManifestPath = path.join(SCORP_ROOT, 'manifest.json');
+const scorpMap = fs.existsSync(scorpManifestPath)
+  ? new Map(
+      JSON.parse(fs.readFileSync(scorpManifestPath, 'utf8')).workloads.map((w) => [
+        w.id,
+        { ...w, root: SCORP_ROOT },
+      ])
+    )
+  : new Map();
 const publicManifest = JSON.parse(fs.readFileSync(path.join(PUBLIC_ROOT, 'manifest.json'), 'utf8'));
-const scorpMap = new Map(scorpManifest.workloads.map((w) => [w.id, { ...w, root: SCORP_ROOT }]));
 const publicMap = new Map(publicManifest.workloads.map((w) => [w.id, { ...w, root: PUBLIC_ROOT }]));
 
-const selected = [
-  ...SCORP_IDS.map((id) => scorpMap.get(id)).filter(Boolean),
-  ...PUBLIC_IDS.map((id) => publicMap.get(id)).filter(Boolean),
-];
+const scorpSelected = SCORP_IDS.map((id) => scorpMap.get(id)).filter(Boolean);
+const selected =
+  scorpSelected.length > 0
+    ? [...scorpSelected, ...PUBLIC_IDS.slice(0, 4).map((id) => publicMap.get(id)).filter(Boolean)]
+    : [
+        ...PUBLIC_IDS.map((id) => publicMap.get(id)).filter(Boolean),
+        ...publicManifest.workloads
+          .filter((w) => !w.imports && !PUBLIC_IDS.includes(w.id))
+          .slice(0, Math.max(0, 16 - PUBLIC_IDS.filter((id) => publicMap.has(id)).length))
+          .map((w) => ({ ...w, root: PUBLIC_ROOT })),
+      ];
 
 function runWasmtime(wasmPath, w, timeoutMs = 30000) {
   return new Promise((resolve) => {

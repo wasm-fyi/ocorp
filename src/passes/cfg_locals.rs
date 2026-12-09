@@ -239,9 +239,30 @@ fn rewrite_if_else_slice(
                 } else {
                     let then_body =
                         rewrite_if_else_slice(&ops[i + 1..end], loop_depth, only_depth_zero, rng);
-                    out.push(MvpOp::If(*bt));
-                    out.extend(then_body);
-                    out.push(MvpOp::End);
+                    let allow = !only_depth_zero && matches!(bt, crate::ir::BlockType::Empty);
+                    if allow && rng.gen_bool(0.45) {
+                        let fused = if let Some(last) = out.last() {
+                            if let Some(neg) = negate_int_cmp(last) {
+                                *out.last_mut().unwrap() = neg;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !fused {
+                            out.push(MvpOp::I32Eqz);
+                        }
+                        out.push(MvpOp::If(*bt));
+                        out.push(MvpOp::Else);
+                        out.extend(then_body);
+                        out.push(MvpOp::End);
+                    } else {
+                        out.push(MvpOp::If(*bt));
+                        out.extend(then_body);
+                        out.push(MvpOp::End);
+                    }
                 }
                 i = end + 1;
             }
@@ -411,32 +432,91 @@ fn is_ctrl_op(op: &MvpOp) -> bool {
     )
 }
 
-/// Aggressive-only: wrap selected non-branching straight-line statement spans at `loop_depth == 0`
-/// in an empty `block ... end`. Zero runtime overhead, diversifies CFG block structure.
-pub fn wrap_cold_blocks(m: &mut ModuleIR, seed: u64) {
+/// Wrap selected non-branching straight-line statement pairs at `loop_depth == 0`
+/// in an empty `block` or compile-time-folded opaque-predicate guard (`br_if 0` / `if-else`).
+/// 0% steady-state runtime overhead (Cranelift & V8 Turboshaft constant-fold the guard away).
+pub fn wrap_cold_blocks(m: &mut ModuleIR, seed: u64, aggressive: bool) {
     for (fi, fb) in m.funcs.iter_mut().enumerate() {
         let mut rng = derive_rng(seed, "cfg/wrap_cold_blocks", fi as u32);
         let ops = std::mem::take(&mut fb.ops);
-        fb.ops = wrap_cold_slice(&ops, 0, &mut rng);
+        fb.ops = wrap_cold_slice(&ops, 0, aggressive, &mut rng);
     }
 }
 
-fn wrap_cold_slice(ops: &[MvpOp], loop_depth: u16, rng: &mut impl Rng) -> Vec<MvpOp> {
+fn emit_opaque_const_bool(out: &mut Vec<MvpOp>, want_true: bool, rng: &mut impl Rng) {
+    let a: i32 = rng.gen();
+    let b: i32 = rng.gen();
+    match rng.gen_range(0..3u8) {
+        0 => {
+            // (a ^ b) == (a ^ b)  or  !=
+            out.push(MvpOp::I32Const(a));
+            out.push(MvpOp::I32Const(b));
+            out.push(MvpOp::I32Xor);
+            out.push(MvpOp::I32Const(a ^ b));
+            out.push(if want_true {
+                MvpOp::I32Eq
+            } else {
+                MvpOp::I32Ne
+            });
+        }
+        1 => {
+            // (a + b) == (a.wrapping_add(b))  or  !=
+            out.push(MvpOp::I32Const(a));
+            out.push(MvpOp::I32Const(b));
+            out.push(MvpOp::I32Add);
+            out.push(MvpOp::I32Const(a.wrapping_add(b)));
+            out.push(if want_true {
+                MvpOp::I32Eq
+            } else {
+                MvpOp::I32Ne
+            });
+        }
+        _ => {
+            // ((a | 1) & 1) == 1  or  != 1
+            out.push(MvpOp::I32Const(a));
+            out.push(MvpOp::I32Const(1));
+            out.push(MvpOp::I32Or);
+            out.push(MvpOp::I32Const(1));
+            out.push(MvpOp::I32And);
+            if !want_true {
+                out.push(MvpOp::I32Eqz);
+            }
+        }
+    }
+}
+
+fn wrap_cold_slice(
+    ops: &[MvpOp],
+    loop_depth: u16,
+    aggressive: bool,
+    rng: &mut impl Rng,
+) -> Vec<MvpOp> {
     let mut out = Vec::with_capacity(ops.len());
+    let prob = if aggressive { 0.45 } else { 0.20 };
     let mut i = 0;
     while i < ops.len() {
         match &ops[i] {
             MvpOp::Block(bt) => {
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Block(*bt));
-                out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth, rng));
+                out.extend(wrap_cold_slice(
+                    &ops[i + 1..end],
+                    loop_depth,
+                    aggressive,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
             }
             MvpOp::Loop(bt) => {
                 let end = find_matching_end(ops, i);
                 out.push(MvpOp::Loop(*bt));
-                out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth + 1, rng));
+                out.extend(wrap_cold_slice(
+                    &ops[i + 1..end],
+                    loop_depth + 1,
+                    aggressive,
+                    rng,
+                ));
                 out.push(MvpOp::End);
                 i = end + 1;
             }
@@ -444,18 +524,33 @@ fn wrap_cold_slice(ops: &[MvpOp], loop_depth: u16, rng: &mut impl Rng) -> Vec<Mv
                 let (else_pos, end) = find_if_parts(ops, i);
                 out.push(MvpOp::If(*bt));
                 if let Some(ep) = else_pos {
-                    out.extend(wrap_cold_slice(&ops[i + 1..ep], loop_depth, rng));
+                    out.extend(wrap_cold_slice(
+                        &ops[i + 1..ep],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
                     out.push(MvpOp::Else);
-                    out.extend(wrap_cold_slice(&ops[ep + 1..end], loop_depth, rng));
+                    out.extend(wrap_cold_slice(
+                        &ops[ep + 1..end],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
                 } else {
-                    out.extend(wrap_cold_slice(&ops[i + 1..end], loop_depth, rng));
+                    out.extend(wrap_cold_slice(
+                        &ops[i + 1..end],
+                        loop_depth,
+                        aggressive,
+                        rng,
+                    ));
                 }
                 out.push(MvpOp::End);
                 i = end + 1;
             }
             other => {
-                // Only wrap isolated self-contained LocalSet(const) / Nop sequences at depth 0?
-                // Even cleaner: wrap any `I32Const(_); LocalSet(_)` pair at depth 0 (guaranteed stack-neutral, zero branches!).
+                // Wrap isolated self-contained (const|local.get); local.set pairs at depth 0
+                // (guaranteed stack-neutral, zero branches inside!).
                 if loop_depth == 0
                     && i + 1 < ops.len()
                     && matches!(
@@ -464,14 +559,36 @@ fn wrap_cold_slice(ops: &[MvpOp], loop_depth: u16, rng: &mut impl Rng) -> Vec<Mv
                             | MvpOp::I64Const(_)
                             | MvpOp::F32Const(_)
                             | MvpOp::F64Const(_)
+                            | MvpOp::LocalGet(_)
                     )
                     && matches!(ops[i + 1], MvpOp::LocalSet(_))
-                    && rng.gen_bool(0.25)
+                    && rng.gen_bool(prob)
                 {
-                    out.push(MvpOp::Block(crate::ir::BlockType::Empty));
-                    out.push(other.clone());
-                    out.push(ops[i + 1].clone());
-                    out.push(MvpOp::End);
+                    match rng.gen_range(0..3u8) {
+                        0 => {
+                            out.push(MvpOp::Block(crate::ir::BlockType::Empty));
+                            emit_opaque_const_bool(&mut out, false, rng);
+                            out.push(MvpOp::BrIf(0));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(MvpOp::End);
+                        }
+                        1 => {
+                            emit_opaque_const_bool(&mut out, true, rng);
+                            out.push(MvpOp::If(crate::ir::BlockType::Empty));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(MvpOp::Else);
+                            out.push(MvpOp::Unreachable);
+                            out.push(MvpOp::End);
+                        }
+                        _ => {
+                            out.push(MvpOp::Block(crate::ir::BlockType::Empty));
+                            out.push(other.clone());
+                            out.push(ops[i + 1].clone());
+                            out.push(MvpOp::End);
+                        }
+                    }
                     i += 2;
                 } else {
                     out.push(other.clone());

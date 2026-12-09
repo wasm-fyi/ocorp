@@ -56,6 +56,9 @@ fn execute_wasm(engine: &Engine, bytes: &[u8], w: &Workload) -> Result<RunOutcom
         linker
             .func_wrap("env", "host_add", |a: i32, b: i32| a.wrapping_add(b))
             .map_err(|e| anyhow!("{e:#}"))?;
+        linker
+            .func_wrap("env", "host_id", |x: i32| x)
+            .map_err(|e| anyhow!("{e:#}"))?;
     }
 
     let instance = linker

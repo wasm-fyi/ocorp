@@ -475,3 +475,13 @@ pub fn mask_data_segments(m: &mut ModuleIR, seed: u64) {
     });
     m.start = Some(new_func_idx);
 }
+
+/// Shuffle export section entry order (exports are looked up by name, never index).
+/// 0% runtime cost, breaks export-section byte signatures.
+pub fn shuffle_exports(m: &mut ModuleIR, seed: u64) {
+    if m.exports.len() < 2 {
+        return;
+    }
+    let mut rng = derive_rng(seed, "structural/shuffle_exports", 0);
+    m.exports.shuffle(&mut rng);
+}
