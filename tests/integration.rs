@@ -731,3 +731,130 @@ fn wasm3_exception_handling_try_table_diversifies_cleanly() {
         }
     }
 }
+
+#[test]
+fn cli_end_to_end_single_batch_and_error_handling() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_ocorp");
+    let tmp = std::env::temp_dir().join(format!("ocorp-cli-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Single-file mode on Wasm 1.0 + Wasm 3.0 with --verify & --metrics-json
+    let v1_in = tmp.join("v1.wasm");
+    let v1_out = tmp.join("v1.out.wasm");
+    let v1_metrics = tmp.join("v1.metrics.json");
+    std::fs::write(&v1_in, build_rich_test_module()).unwrap();
+
+    let status = Command::new(bin)
+        .args([
+            v1_in.to_str().unwrap(),
+            "-o",
+            v1_out.to_str().unwrap(),
+            "--seed",
+            "2026",
+            "--level",
+            "balanced",
+            "--wasm-version",
+            "auto",
+            "--verify",
+            "--metrics-json",
+            v1_metrics.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out_bytes = std::fs::read(&v1_out).unwrap();
+    ocorp::wasm3::validate_version(&out_bytes, ocorp::WasmVersion::V1).unwrap();
+    let m_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&v1_metrics).unwrap()).unwrap();
+    assert!(m_json["output_blake3"].is_string());
+
+    // 2. Wasm 3.0 rejected cleanly under --wasm-version 1, accepted under --wasm-version auto
+    let v3_in = tmp.join("v3.wasm");
+    let v3_out = tmp.join("v3.out.wasm");
+    std::fs::write(&v3_in, build_wasm3_tailcall_gc_mem64_module()).unwrap();
+
+    let fail_status = Command::new(bin)
+        .args([
+            v3_in.to_str().unwrap(),
+            "-o",
+            v3_out.to_str().unwrap(),
+            "--wasm-version",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail_status.status.success());
+
+    let ok_status = Command::new(bin)
+        .args([
+            v3_in.to_str().unwrap(),
+            "-o",
+            v3_out.to_str().unwrap(),
+            "--seed",
+            "99",
+            "--level",
+            "aggressive",
+            "--wasm-version",
+            "auto",
+            "--verify",
+        ])
+        .status()
+        .unwrap();
+    assert!(ok_status.success());
+    ocorp::wasm3::validate_version(&std::fs::read(&v3_out).unwrap(), ocorp::WasmVersion::V3)
+        .unwrap();
+
+    // 3. Invalid wasm bytes rejected cleanly with non-zero exit code
+    let bad_in = tmp.join("bad.wasm");
+    let bad_out = tmp.join("bad.out.wasm");
+    std::fs::write(&bad_in, b"not a wasm module").unwrap();
+    let bad_res = Command::new(bin)
+        .args([bad_in.to_str().unwrap(), "-o", bad_out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_res.status.success());
+
+    // 4. Batch manifest mode
+    let batch_src = tmp.join("src_corpus");
+    let batch_out = tmp.join("out_corpus");
+    std::fs::create_dir_all(batch_src.join("classic")).unwrap();
+    std::fs::write(batch_src.join("classic/alu.wasm"), build_rich_test_module()).unwrap();
+    let manifest = serde_json::json!({
+        "workloads": [{
+            "id": "classic/alu",
+            "wasm": "classic/alu.wasm",
+            "export": "f",
+            "args": [1, 2],
+            "expected": [0]
+        }]
+    });
+    let manifest_path = batch_src.join("manifest.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let batch_status = Command::new(bin)
+        .args([
+            "--batch-manifest",
+            manifest_path.to_str().unwrap(),
+            "--out-dir",
+            batch_out.to_str().unwrap(),
+            "--seed",
+            "42",
+            "--level",
+            "balanced",
+            "--verify",
+        ])
+        .status()
+        .unwrap();
+    assert!(batch_status.success());
+    assert!(batch_out.join("manifest.json").exists());
+    assert!(batch_out.join("classic/alu.wasm").exists());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

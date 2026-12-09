@@ -629,10 +629,27 @@ impl Wasm3Reencoder {
         }
 
         // 4b. Control-flow diversification: if/else inversion + cold opaque-predicate guards
+        let mut local_is_defaultable: Vec<bool> = vec![true; num_params as usize];
+        for vt in &final_locals {
+            let def = matches!(
+                vt,
+                enc::ValType::I32
+                    | enc::ValType::I64
+                    | enc::ValType::F32
+                    | enc::ValType::F64
+                    | enc::ValType::V128
+            ) || matches!(vt, enc::ValType::Ref(rt) if rt.nullable);
+            local_is_defaultable.push(def);
+        }
         instrs = invert_wasm3_if_else(&instrs, 0, self.cfg.level == Level::Safe, &mut rng);
         if self.cfg.level != Level::Safe {
-            instrs =
-                wrap_wasm3_cold_blocks(&instrs, 0, self.cfg.level == Level::Aggressive, &mut rng);
+            instrs = wrap_wasm3_cold_blocks(
+                &instrs,
+                0,
+                self.cfg.level == Level::Aggressive,
+                &local_is_defaultable,
+                &mut rng,
+            );
         }
 
         // 5. Peephole algebraic, scalar+SIMD commutative & constant materialization diversification
@@ -956,6 +973,12 @@ fn invert_wasm3_if_else<'a>(
                 out.push(I::End);
                 i = end + 1;
             }
+            I::Try(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Try(*bt));
+                out.extend(ops[i + 1..=end].iter().cloned());
+                i = end + 1;
+            }
             I::If(bt) => {
                 let (else_pos, end) = find_wasm3_if_parts(ops, i);
                 if let Some(ep) = else_pos {
@@ -1063,6 +1086,7 @@ fn wrap_wasm3_cold_blocks<'a>(
     ops: &[enc::Instruction<'a>],
     loop_depth: u16,
     aggressive: bool,
+    local_is_defaultable: &[bool],
     rng: &mut impl Rng,
 ) -> Vec<enc::Instruction<'a>> {
     use enc::Instruction as I;
@@ -1078,6 +1102,7 @@ fn wrap_wasm3_cold_blocks<'a>(
                     &ops[i + 1..end],
                     loop_depth,
                     aggressive,
+                    local_is_defaultable,
                     rng,
                 ));
                 out.push(I::End);
@@ -1090,6 +1115,7 @@ fn wrap_wasm3_cold_blocks<'a>(
                     &ops[i + 1..end],
                     loop_depth + 1,
                     aggressive,
+                    local_is_defaultable,
                     rng,
                 ));
                 out.push(I::End);
@@ -1102,9 +1128,16 @@ fn wrap_wasm3_cold_blocks<'a>(
                     &ops[i + 1..end],
                     loop_depth,
                     aggressive,
+                    local_is_defaultable,
                     rng,
                 ));
                 out.push(I::End);
+                i = end + 1;
+            }
+            I::Try(bt) => {
+                let end = find_wasm3_matching_end(ops, i);
+                out.push(I::Try(*bt));
+                out.extend(ops[i + 1..=end].iter().cloned());
                 i = end + 1;
             }
             I::If(bt) => {
@@ -1115,6 +1148,7 @@ fn wrap_wasm3_cold_blocks<'a>(
                         &ops[i + 1..ep],
                         loop_depth,
                         aggressive,
+                        local_is_defaultable,
                         rng,
                     ));
                     out.push(I::Else);
@@ -1122,6 +1156,7 @@ fn wrap_wasm3_cold_blocks<'a>(
                         &ops[ep + 1..end],
                         loop_depth,
                         aggressive,
+                        local_is_defaultable,
                         rng,
                     ));
                 } else {
@@ -1129,6 +1164,7 @@ fn wrap_wasm3_cold_blocks<'a>(
                         &ops[i + 1..end],
                         loop_depth,
                         aggressive,
+                        local_is_defaultable,
                         rng,
                     ));
                 }
@@ -1136,8 +1172,15 @@ fn wrap_wasm3_cold_blocks<'a>(
                 i = end + 1;
             }
             other => {
+                let target_is_defaultable = match ops.get(i + 1) {
+                    Some(I::LocalSet(l)) => local_is_defaultable
+                        .get(*l as usize)
+                        .copied()
+                        .unwrap_or(false),
+                    _ => false,
+                };
                 if loop_depth == 0
-                    && i + 1 < ops.len()
+                    && target_is_defaultable
                     && matches!(
                         other,
                         I::I32Const(_)
@@ -1147,7 +1190,6 @@ fn wrap_wasm3_cold_blocks<'a>(
                             | I::V128Const(_)
                             | I::LocalGet(_)
                     )
-                    && matches!(ops[i + 1], I::LocalSet(_))
                     && rng.gen_bool(prob)
                 {
                     match rng.gen_range(0..3u8) {

@@ -22,7 +22,9 @@ wasm-encoder = { version = "0.263", features = ["wasmparser"] }
 wasmparser = "0.263"
 
 [dev-dependencies]
+arbitrary = "1"
 rayon = "1.10"
+wasm-smith = "0.263"
 wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "winch", "runtime", "std", "gc", "gc-drc"] }
 
 [profile.release]

@@ -86,8 +86,11 @@ cargo run --release --example fuzz_equiv -- \
   --total-runs 100000 \
   --level balanced
 
-# Wasmtime (Cranelift) paired steady-state regression gate:
-node scripts/bench-regression.mjs
+# Random wasm-smith Wasm 1.0 / 2.0 / 3.0 differential fuzzer (SIMD, GC, exceptions, tail-calls, memory64):
+cargo run --release --example fuzz_wasm3 -- --modules 10000
+
+# Multi-engine paired steady-state regression gate (Wasmtime Cranelift + V8 Turboshaft + wago):
+node scripts/bench-multi-engine.mjs
 ```
 
 ## License
