@@ -285,3 +285,433 @@ fn wasm32_overflow_offset_is_never_split() {
         );
     }
 }
+
+/// Build a real Wasm 2.0 binary using SIMD (v128), sign-ext, saturating-fptoint,
+/// bulk-memory (memory.fill), and multi-value returns.
+fn build_wasm2_simd_bulk_module() -> Vec<u8> {
+    use wasm_encoder as enc;
+    let mut m = enc::Module::new();
+
+    // Type 0: (i32, i32) -> (i32, i32)  [multi-value]
+    // Type 1: (i32, i32) -> i32         [helper]
+    let mut types = enc::TypeSection::new();
+    types.ty().function(
+        [enc::ValType::I32, enc::ValType::I32],
+        [enc::ValType::I32, enc::ValType::I32],
+    );
+    types
+        .ty()
+        .function([enc::ValType::I32, enc::ValType::I32], [enc::ValType::I32]);
+    m.section(&types);
+
+    let mut funcs = enc::FunctionSection::new();
+    funcs.function(0);
+    funcs.function(1);
+    m.section(&funcs);
+
+    let mut mems = enc::MemorySection::new();
+    mems.memory(enc::MemoryType {
+        minimum: 1,
+        maximum: Some(2),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    m.section(&mems);
+
+    let mut exports = enc::ExportSection::new();
+    exports.export("run_v2", enc::ExportKind::Func, 0);
+    m.section(&exports);
+
+    let mut code = enc::CodeSection::new();
+    // Func 0: uses bulk-memory fill, sign-ext, v128 SIMD, calls helper, returns 2 values
+    let mut f0 = enc::Function::new([(2, enc::ValType::V128), (2, enc::ValType::I32)]);
+    f0.instruction(&enc::Instruction::I32Const(0));
+    f0.instruction(&enc::Instruction::I32Const(0x5a));
+    f0.instruction(&enc::Instruction::I32Const(64));
+    f0.instruction(&enc::Instruction::MemoryFill(0));
+    // v128 SIMD ops
+    f0.instruction(&enc::Instruction::LocalGet(0));
+    f0.instruction(&enc::Instruction::I32x4Splat);
+    f0.instruction(&enc::Instruction::LocalSet(2));
+    f0.instruction(&enc::Instruction::LocalGet(1));
+    f0.instruction(&enc::Instruction::I32x4Splat);
+    f0.instruction(&enc::Instruction::LocalSet(3));
+    f0.instruction(&enc::Instruction::LocalGet(2));
+    f0.instruction(&enc::Instruction::LocalGet(3));
+    f0.instruction(&enc::Instruction::I32x4Add);
+    f0.instruction(&enc::Instruction::I32x4ExtractLane(0));
+    f0.instruction(&enc::Instruction::I32Extend8S);
+    f0.instruction(&enc::Instruction::LocalTee(4));
+    f0.instruction(&enc::Instruction::LocalGet(1));
+    f0.instruction(&enc::Instruction::Call(1));
+    f0.instruction(&enc::Instruction::LocalSet(5));
+    f0.instruction(&enc::Instruction::LocalGet(4));
+    f0.instruction(&enc::Instruction::LocalGet(5));
+    f0.instruction(&enc::Instruction::End);
+    code.function(&f0);
+
+    // Func 1: helper using saturating f32->i32 trunc & SIMD xor
+    let mut f1 = enc::Function::new([(2, enc::ValType::I32)]);
+    f1.instruction(&enc::Instruction::LocalGet(0));
+    f1.instruction(&enc::Instruction::F32ConvertI32S);
+    f1.instruction(&enc::Instruction::I32TruncSatF32S);
+    f1.instruction(&enc::Instruction::LocalGet(1));
+    f1.instruction(&enc::Instruction::I32Xor);
+    f1.instruction(&enc::Instruction::LocalTee(2));
+    f1.instruction(&enc::Instruction::I32Const(17));
+    f1.instruction(&enc::Instruction::I32Add);
+    f1.instruction(&enc::Instruction::End);
+    code.function(&f1);
+
+    m.section(&code);
+    m.finish()
+}
+
+/// Build a real Wasm 3.0 binary using tail-call (`return_call`), multi-memory (2 memories),
+/// memory64, extended-const, and GC (`struct.new` / `struct.get`).
+fn build_wasm3_tailcall_gc_mem64_module() -> Vec<u8> {
+    use wasm_encoder as enc;
+    let mut m = enc::Module::new();
+
+    // Type 0: struct { field0: i32, field1: i32 } [GC]
+    // Type 1: (i32, i32) -> i32                   [exported entry]
+    // Type 2: (i32, i32) -> i32                   [tail-recursive helper]
+    let mut types = enc::TypeSection::new();
+    types.ty().struct_([
+        enc::FieldType {
+            element_type: enc::StorageType::Val(enc::ValType::I32),
+            mutable: false,
+        },
+        enc::FieldType {
+            element_type: enc::StorageType::Val(enc::ValType::I32),
+            mutable: false,
+        },
+    ]);
+    types
+        .ty()
+        .function([enc::ValType::I32, enc::ValType::I32], [enc::ValType::I32]);
+    types
+        .ty()
+        .function([enc::ValType::I32, enc::ValType::I32], [enc::ValType::I32]);
+    m.section(&types);
+
+    let mut funcs = enc::FunctionSection::new();
+    funcs.function(1);
+    funcs.function(2);
+    m.section(&funcs);
+
+    // Multi-memory + memory64
+    let mut mems = enc::MemorySection::new();
+    mems.memory(enc::MemoryType {
+        minimum: 1,
+        maximum: Some(2),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    mems.memory(enc::MemoryType {
+        minimum: 1,
+        maximum: Some(2),
+        memory64: true,
+        shared: false,
+        page_size_log2: None,
+    });
+    m.section(&mems);
+
+    // Extended-const global: i32.const 10; i32.const 32; i32.add
+    let mut globals = enc::GlobalSection::new();
+    globals.global(
+        enc::GlobalType {
+            val_type: enc::ValType::I32,
+            mutable: false,
+            shared: false,
+        },
+        &enc::ConstExpr::extended([
+            enc::Instruction::I32Const(10),
+            enc::Instruction::I32Const(32),
+            enc::Instruction::I32Add,
+        ]),
+    );
+    m.section(&globals);
+
+    let mut exports = enc::ExportSection::new();
+    exports.export("run_v3", enc::ExportKind::Func, 0);
+    m.section(&exports);
+
+    let mut code = enc::CodeSection::new();
+    // Func 0: allocates GC struct, reads fields, stores/loads memory64 (mem 1), tail-calls func 1
+    let mut f0 = enc::Function::new([
+        (
+            1,
+            enc::ValType::Ref(enc::RefType {
+                nullable: true,
+                heap_type: enc::HeapType::Concrete(0),
+            }),
+        ),
+        (2, enc::ValType::I32),
+    ]);
+    f0.instruction(&enc::Instruction::LocalGet(0));
+    f0.instruction(&enc::Instruction::LocalGet(1));
+    f0.instruction(&enc::Instruction::StructNew(0));
+    f0.instruction(&enc::Instruction::LocalTee(2));
+    f0.instruction(&enc::Instruction::StructGet {
+        struct_type_index: 0,
+        field_index: 0,
+    });
+    f0.instruction(&enc::Instruction::LocalGet(2));
+    f0.instruction(&enc::Instruction::StructGet {
+        struct_type_index: 0,
+        field_index: 1,
+    });
+    f0.instruction(&enc::Instruction::I32Add);
+    f0.instruction(&enc::Instruction::GlobalGet(0));
+    f0.instruction(&enc::Instruction::I32Add);
+    f0.instruction(&enc::Instruction::LocalSet(3));
+    // Store & load via memory64 (memory index 1)
+    f0.instruction(&enc::Instruction::I64Const(8));
+    f0.instruction(&enc::Instruction::LocalGet(3));
+    f0.instruction(&enc::Instruction::I32Store(enc::MemArg {
+        offset: 0,
+        align: 2,
+        target: enc::MemArgTarget::Memory(1),
+        ordering: None,
+    }));
+    f0.instruction(&enc::Instruction::I64Const(8));
+    f0.instruction(&enc::Instruction::I32Load(enc::MemArg {
+        offset: 0,
+        align: 2,
+        target: enc::MemArgTarget::Memory(1),
+        ordering: None,
+    }));
+    f0.instruction(&enc::Instruction::LocalSet(4));
+    // Tail-call helper(n=10, acc=local4)
+    f0.instruction(&enc::Instruction::I32Const(10));
+    f0.instruction(&enc::Instruction::LocalGet(4));
+    f0.instruction(&enc::Instruction::ReturnCall(1));
+    f0.instruction(&enc::Instruction::End);
+    code.function(&f0);
+
+    // Func 1: tail-recursive sum(n, acc)
+    let mut f1 = enc::Function::new([(1, enc::ValType::I32)]);
+    f1.instruction(&enc::Instruction::LocalGet(0));
+    f1.instruction(&enc::Instruction::I32Eqz);
+    f1.instruction(&enc::Instruction::If(enc::BlockType::Empty));
+    f1.instruction(&enc::Instruction::LocalGet(1));
+    f1.instruction(&enc::Instruction::Return);
+    f1.instruction(&enc::Instruction::End);
+    f1.instruction(&enc::Instruction::LocalGet(0));
+    f1.instruction(&enc::Instruction::I32Const(1));
+    f1.instruction(&enc::Instruction::I32Sub);
+    f1.instruction(&enc::Instruction::LocalGet(1));
+    f1.instruction(&enc::Instruction::LocalGet(0));
+    f1.instruction(&enc::Instruction::I32Add);
+    f1.instruction(&enc::Instruction::ReturnCall(1));
+    f1.instruction(&enc::Instruction::End);
+    code.function(&f1);
+
+    m.section(&code);
+    m.finish()
+}
+
+#[test]
+fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
+    let mut wt_cfg = wasmtime::Config::new();
+    wt_cfg.wasm_simd(true);
+    wt_cfg.wasm_bulk_memory(true);
+    wt_cfg.wasm_multi_value(true);
+    wt_cfg.wasm_tail_call(true);
+    wt_cfg.wasm_multi_memory(true);
+    wt_cfg.wasm_memory64(true);
+    wt_cfg.wasm_extended_const(true);
+    wt_cfg.wasm_gc(true);
+    let engine = wasmtime::Engine::new(&wt_cfg).unwrap();
+
+    // 1. Wasm 2.0 (SIMD + bulk-memory + sign-ext + sat-trunc + multi-value)
+    let v2_orig = build_wasm2_simd_bulk_module();
+    assert_eq!(
+        ocorp::wasm3::detect_version(&v2_orig).unwrap(),
+        ocorp::WasmVersion::V2
+    );
+
+    let run_v2 = |bytes: &[u8]| -> (i32, i32) {
+        let m = wasmtime::Module::new(&engine, bytes).unwrap();
+        let mut s = wasmtime::Store::new(&engine, ());
+        let i = wasmtime::Instance::new(&mut s, &m, &[]).unwrap();
+        let f = i
+            .get_typed_func::<(i32, i32), (i32, i32)>(&mut s, "run_v2")
+            .unwrap();
+        f.call(&mut s, (19, 7)).unwrap()
+    };
+    let expected_v2 = run_v2(&v2_orig);
+
+    for level in [Level::Safe, Level::Balanced, Level::Aggressive] {
+        for seed in [1u64, 42, 999] {
+            let cfg = Config {
+                seed,
+                level,
+                strict_nan: false,
+                keep_custom: false,
+            };
+            let (out, m) = diversify_bytes(&v2_orig, &cfg, true).unwrap();
+            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V2).unwrap();
+            assert_ne!(m.output_blake3, m.input_blake3);
+            assert_eq!(run_v2(&out), expected_v2);
+        }
+    }
+
+    // 2. Wasm 3.0 (GC structs + tail-call + multi-memory + memory64 + extended-const)
+    let v3_orig = build_wasm3_tailcall_gc_mem64_module();
+    assert_eq!(
+        ocorp::wasm3::detect_version(&v3_orig).unwrap(),
+        ocorp::WasmVersion::V3
+    );
+
+    let run_v3 = |bytes: &[u8]| -> i32 {
+        let m = wasmtime::Module::new(&engine, bytes).unwrap();
+        let mut s = wasmtime::Store::new(&engine, ());
+        let i = wasmtime::Instance::new(&mut s, &m, &[]).unwrap();
+        let f = i
+            .get_typed_func::<(i32, i32), i32>(&mut s, "run_v3")
+            .unwrap();
+        f.call(&mut s, (13, 29)).unwrap()
+    };
+    let expected_v3 = run_v3(&v3_orig);
+    assert_eq!(expected_v3, 13 + 29 + 42 + 55); // 139
+
+    for level in [Level::Safe, Level::Balanced, Level::Aggressive] {
+        for seed in [1u64, 42, 999] {
+            let cfg = Config {
+                seed,
+                level,
+                strict_nan: false,
+                keep_custom: false,
+            };
+            let (out, m) = diversify_bytes(&v3_orig, &cfg, true).unwrap();
+            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V3).unwrap();
+            assert_ne!(m.output_blake3, m.input_blake3);
+            assert_eq!(run_v3(&out), expected_v3);
+        }
+    }
+
+    // 3. Enforce explicit --wasm-version ceiling
+    let cfg = Config {
+        seed: 1,
+        level: Level::Balanced,
+        strict_nan: false,
+        keep_custom: false,
+    };
+    assert!(
+        ocorp::diversify_bytes_with_version(&v3_orig, &cfg, ocorp::WasmVersion::V1, true).is_err()
+    );
+    assert!(
+        ocorp::diversify_bytes_with_version(&v3_orig, &cfg, ocorp::WasmVersion::V2, true).is_err()
+    );
+    assert!(
+        ocorp::diversify_bytes_with_version(&v2_orig, &cfg, ocorp::WasmVersion::V1, true).is_err()
+    );
+    assert!(
+        ocorp::diversify_bytes_with_version(&v2_orig, &cfg, ocorp::WasmVersion::V3, true).is_ok()
+    );
+}
+
+#[test]
+fn wasm3_exception_handling_try_table_diversifies_cleanly() {
+    use wasm_encoder as enc;
+
+    let mut m = enc::Module::new();
+    let mut types = enc::TypeSection::new();
+    // type 0: (i32) -> () for exception tag
+    types.ty().function([enc::ValType::I32], []);
+    // type 1: (i32) -> (i32) for exported entry
+    types
+        .ty()
+        .function([enc::ValType::I32], [enc::ValType::I32]);
+    // type 2: (i32) -> () for throwing helper
+    types.ty().function([enc::ValType::I32], []);
+    m.section(&types);
+
+    let mut funcs = enc::FunctionSection::new();
+    funcs.function(1);
+    funcs.function(2);
+    m.section(&funcs);
+
+    let mut tags = enc::TagSection::new();
+    tags.tag(enc::TagType {
+        kind: enc::TagKind::Exception,
+        func_type_idx: 0,
+    });
+    m.section(&tags);
+
+    let mut exports = enc::ExportSection::new();
+    exports.export("catch_val", enc::ExportKind::Func, 0);
+    m.section(&exports);
+
+    let mut code = enc::CodeSection::new();
+    // Func 0: try_table (catch 0 0) { call 1(param0 + 10); return 0; } -> caught i32 + 1
+    let mut f0 = enc::Function::new([(1, enc::ValType::I32)]);
+    f0.instruction(&enc::Instruction::Block(enc::BlockType::Result(
+        enc::ValType::I32,
+    )));
+    f0.instruction(&enc::Instruction::TryTable(
+        enc::BlockType::Empty,
+        std::borrow::Cow::Owned(vec![enc::Catch::One { tag: 0, label: 0 }]),
+    ));
+    f0.instruction(&enc::Instruction::LocalGet(0));
+    f0.instruction(&enc::Instruction::I32Const(10));
+    f0.instruction(&enc::Instruction::I32Add);
+    f0.instruction(&enc::Instruction::Call(1));
+    f0.instruction(&enc::Instruction::End);
+    f0.instruction(&enc::Instruction::I32Const(0));
+    f0.instruction(&enc::Instruction::End);
+    f0.instruction(&enc::Instruction::LocalTee(1));
+    f0.instruction(&enc::Instruction::I32Const(1));
+    f0.instruction(&enc::Instruction::I32Add);
+    f0.instruction(&enc::Instruction::End);
+    code.function(&f0);
+
+    // Func 1: throw tag 0 with param 0
+    let mut f1 = enc::Function::new([]);
+    f1.instruction(&enc::Instruction::LocalGet(0));
+    f1.instruction(&enc::Instruction::Throw(0));
+    f1.instruction(&enc::Instruction::End);
+    code.function(&f1);
+    m.section(&code);
+
+    let orig = m.finish();
+    assert_eq!(
+        ocorp::wasm3::detect_version(&orig).unwrap(),
+        ocorp::WasmVersion::V3
+    );
+
+    let mut wt_cfg = wasmtime::Config::new();
+    wt_cfg.wasm_exceptions(true);
+    let engine = wasmtime::Engine::new(&wt_cfg).unwrap();
+
+    let run = |bytes: &[u8]| -> i32 {
+        let module = wasmtime::Module::new(&engine, bytes).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let inst = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let func = inst
+            .get_typed_func::<i32, i32>(&mut store, "catch_val")
+            .unwrap();
+        func.call(&mut store, 31).unwrap()
+    };
+
+    assert_eq!(run(&orig), 42);
+
+    for level in [Level::Safe, Level::Balanced, Level::Aggressive] {
+        for seed in [7u64, 123] {
+            let cfg = Config {
+                seed,
+                level,
+                strict_nan: false,
+                keep_custom: false,
+            };
+            let (out, metrics) = diversify_bytes(&orig, &cfg, true).unwrap();
+            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V3).unwrap();
+            assert_ne!(metrics.output_blake3, metrics.input_blake3);
+            assert_eq!(run(&out), 42);
+        }
+    }
+}

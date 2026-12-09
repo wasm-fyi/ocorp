@@ -66,8 +66,8 @@ pub struct MemArg {
 
 impl MemArg {
     pub fn from_wp(m: wp::MemArg) -> Result<Self> {
-        if m.memory != 0 {
-            bail!("multi-memory (memory {}) is non-MVP", m.memory);
+        if m.target != wp::MemArgTarget::Memory(0) {
+            bail!("multi-memory ({:?}) is non-MVP", m.target);
         }
         let offset = u32::try_from(m.offset).context("memory64 offset is non-MVP")?;
         Ok(Self {
@@ -79,7 +79,8 @@ impl MemArg {
         enc::MemArg {
             offset: self.offset as u64,
             align: self.align,
-            memory_index: 0,
+            target: enc::MemArgTarget::Memory(0),
+            ordering: None,
         }
     }
 }
@@ -114,8 +115,8 @@ impl ConstExpr {
         match self {
             Self::I32(v) => enc::ConstExpr::i32_const(v),
             Self::I64(v) => enc::ConstExpr::i64_const(v),
-            Self::F32(bits) => enc::ConstExpr::f32_const(f32::from_bits(bits)),
-            Self::F64(bits) => enc::ConstExpr::f64_const(f64::from_bits(bits)),
+            Self::F32(bits) => enc::ConstExpr::f32_const(enc::Ieee32::new(bits)),
+            Self::F64(bits) => enc::ConstExpr::f64_const(enc::Ieee64::new(bits)),
             Self::GlobalGet(idx) => enc::ConstExpr::global_get(idx),
         }
     }
@@ -948,8 +949,8 @@ impl MvpOp {
             Self::MemoryGrow => f.instruction(&I::MemoryGrow(0)),
             Self::I32Const(v) => f.instruction(&I::I32Const(*v)),
             Self::I64Const(v) => f.instruction(&I::I64Const(*v)),
-            Self::F32Const(b) => f.instruction(&I::F32Const(f32::from_bits(*b))),
-            Self::F64Const(b) => f.instruction(&I::F64Const(f64::from_bits(*b))),
+            Self::F32Const(b) => f.instruction(&I::F32Const(enc::Ieee32::new(*b))),
+            Self::F64Const(b) => f.instruction(&I::F64Const(enc::Ieee64::new(*b))),
             Self::I32Eqz => f.instruction(&I::I32Eqz),
             Self::I32Eq => f.instruction(&I::I32Eq),
             Self::I32Ne => f.instruction(&I::I32Ne),
@@ -1121,10 +1122,12 @@ pub fn parse_mvp(bytes: &[u8]) -> Result<ModuleIR> {
                 }
             }
             wp::Payload::ImportSection(reader) => {
-                for imp in reader {
+                for imp in reader.into_imports() {
                     let imp = imp?;
                     let kind = match imp.ty {
-                        wp::TypeRef::Func(idx) => ImportKind::Func(idx),
+                        wp::TypeRef::Func(idx) | wp::TypeRef::FuncExact(idx) => {
+                            ImportKind::Func(idx)
+                        }
                         wp::TypeRef::Table(t) => ImportKind::Table {
                             min: u32::try_from(t.initial)?,
                             max: t.maximum.map(u32::try_from).transpose()?,
@@ -1183,7 +1186,7 @@ pub fn parse_mvp(bytes: &[u8]) -> Result<ModuleIR> {
                 for exp in reader {
                     let exp = exp?;
                     let kind = match exp.kind {
-                        wp::ExternalKind::Func => ExportKind::Func,
+                        wp::ExternalKind::Func | wp::ExternalKind::FuncExact => ExportKind::Func,
                         wp::ExternalKind::Table => ExportKind::Table,
                         wp::ExternalKind::Memory => ExportKind::Memory,
                         wp::ExternalKind::Global => ExportKind::Global,

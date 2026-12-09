@@ -3,8 +3,30 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
-use ocorp::{diversify_bytes, Config, Level, Metrics};
+use ocorp::{diversify_bytes_with_version, Config, Level, Metrics, WasmVersion};
 use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliWasmVersion {
+    Auto,
+    #[value(name = "1", alias = "1.0", alias = "mvp")]
+    V1,
+    #[value(name = "2", alias = "2.0")]
+    V2,
+    #[value(name = "3", alias = "3.0")]
+    V3,
+}
+
+impl From<CliWasmVersion> for WasmVersion {
+    fn from(v: CliWasmVersion) -> Self {
+        match v {
+            CliWasmVersion::Auto => WasmVersion::Auto,
+            CliWasmVersion::V1 => WasmVersion::V1,
+            CliWasmVersion::V2 => WasmVersion::V2,
+            CliWasmVersion::V3 => WasmVersion::V3,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliLevel {
@@ -52,6 +74,10 @@ struct Cli {
     /// Diversification preset level
     #[arg(short, long, value_enum, default_value_t = CliLevel::Balanced)]
     level: CliLevel,
+
+    /// Maximum WebAssembly spec version to accept & validate (auto detects 1.0 -> 2.0 -> 3.0)
+    #[arg(long, value_enum, default_value_t = CliWasmVersion::Auto)]
+    wasm_version: CliWasmVersion,
 
     /// Guard float add/mul/min/max commutation against NaN payload differences
     #[arg(long)]
@@ -131,8 +157,9 @@ fn run_batch(manifest_path: &Path, out_dir: &Path, cli: &Cli) -> Result<()> {
             strict_nan: cli.strict_nan,
             keep_custom: cli.keep_custom,
         };
-        let (out_bytes, metrics) = diversify_bytes(&input_bytes, &cfg, cli.verify)
-            .with_context(|| format!("failed to diversify {id}"))?;
+        let (out_bytes, metrics) =
+            diversify_bytes_with_version(&input_bytes, &cfg, cli.wasm_version.into(), cli.verify)
+                .with_context(|| format!("failed to diversify {id}"))?;
         fs::write(&dst_wasm, &out_bytes)?;
 
         let sha = sha256_hex(&out_bytes);
@@ -215,7 +242,8 @@ fn main() -> Result<()> {
         keep_custom: cli.keep_custom,
     };
 
-    let (out_bytes, metrics) = diversify_bytes(&input_bytes, &cfg, cli.verify)?;
+    let (out_bytes, metrics) =
+        diversify_bytes_with_version(&input_bytes, &cfg, cli.wasm_version.into(), cli.verify)?;
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {

@@ -13,7 +13,7 @@
   <a href="https://github.com/sponsors/JairusSW">sponsor</a>
 </p>
 
-`ocorp` is a **seeded, semantics-preserving, performance-neutral WebAssembly 1.0 (MVP) bytecode diversifier** built for [wasm.fyi](https://wasm.fyi).
+`ocorp` is a **seeded, semantics-preserving, performance-neutral WebAssembly 1.0 / 2.0 / 3.0 bytecode diversifier** built for [wasm.fyi](https://wasm.fyi).
 
 It shuffles module layout, local indices, control-flow shapes, instruction schedules, data segments, and LEB128 encodings to defeat corpus-specific peephole/template pattern matching in WebAssembly runtimes — **without degrading steady-state execution performance** on optimizing JITs (Wasmtime/Cranelift, V8 Turboshaft, etc.).
 
@@ -22,7 +22,7 @@ It shuffles module layout, local indices, control-flow shapes, instruction sched
 - **Defeats corpus-specific runtime cheating.** Public benchmark corpora make it easy to match exact module hashes, function indices, static data tables, or instruction templates (like SHA-256 rounds or inner loops) and emit hand-written native assembly. `ocorp` breaks those signatures deterministically per seed.
 - **Performance-neutral by construction.** Built directly on `wasmparser` + `wasm-encoder` with a minimal non-normalizing `ModuleIR` and basic-block dependency DAG. Avoids heavyweight obfuscation (no VM virtualization, no control-flow flattening, no hot-loop bloat, no guard-page-breaking offsets).
 - **Eliminates >98.6% of raw 16-byte sequences.** XOR-masked static data segments (restored once via `(start)` at instantiation), legal-width overlong LEB128 immediates, dead-local prefix shifts, and unreachable decoy functions crush raw byte similarity at **0% steady-state runtime cost**.
-- **Strict Wasm 1.0 (MVP) in → Strict Wasm 1.0 (MVP) out.** Every output binary is validated with `WasmFeatures::WASM1` (`wasm-tools validate --features=mvp`), adds zero imports, and preserves exact IEEE-754, linear memory, and trapping semantics (with optional `--strict-nan` mode for NaN-payload-sensitive code).
+- **WebAssembly 1.0, 2.0, and 3.0 spec-preserving.** Auto-detects the minimum Wasm spec version of each input (`--wasm-version auto|1|2|3`) and validates every output against the same ceiling (`WasmFeatures::WASM1`, `WASM2`, or `WASM3`). Pure Wasm 1.0 (MVP) inputs run through the full MVP `ModuleIR` + DAG + XOR-data-masking pipeline; Wasm 2.0/3.0 inputs (SIMD `v128`, bulk-memory, multi-value, reference types, tail calls, GC structs/arrays, exceptions/`try_table`, multi-memory, memory64, extended-const, relaxed SIMD) run through the `wasm_encoder::reencode` pipeline. Adds zero imports and preserves exact IEEE-754, linear memory, and trapping semantics (with optional `--strict-nan` mode).
 - **Drop-in `wasm.fyi` corpus batch mode.** Diversify an entire `manifest.json` corpus directory in one command, emitting updated `.wasm` binaries, `manifest.json`, `catalog.json`, and diversification metrics.
 
 ## Wasmtime (Cranelift) Regression Gate & Byte Diversity
@@ -40,7 +40,7 @@ Measured on `darwin/arm64` across 30 diverse workloads (SQLite 3.49, Lua 5.4, Wr
 - **Module-level structural shuffles:** defined function & global index permutation, unreachable decoy function injection, type section reordering & bounded cloning (`aggressive`), non-overlapping active `elem` & `data` splitting/reordering, XOR-masked static data segments with one-time `(start)` unmasker, legal-width overlong LEB128 CodeSection encoding, custom section stripping.
 - **Interprocedural (`balanced`/`aggressive`):** internal (non-exported, non-table, non-start) function parameter-order permutation with safe call-site argument staging.
 - **Intraprocedural CFG & locals:** loop-depth-aware `if`/`else` branch inversion with integer comparison fusion, `br_table` tail padding, bounded killed-def-web local live-range splitting, `local.tee` ↔ `local.set` + `local.get` rewriting, dead-local prefix shifting, local index permutation & RLE declaration splitting, cold depth-0 block wrapping (`aggressive`).
-- **Basic-block expression & DAG passes:** zero-local integer & float commutative subtree swapping (`--strict-nan` aware), loop-invariance-guarded integer associative re-association, comparison polarity inversion, `select` operand swapping, constant `rotl`/`rotr` flipping, additive constant negation (`x + c` ↔ `x - (-c)`), dominating-access-proven Wasm32 address-offset splitting (depth-0 only), and seeded Kahn topological statement rescheduling respecting data/local/memory/global/trap-chain edges.
+- **Basic-block expression & DAG passes:** zero-local integer, float, and SIMD `v128` commutative subtree swapping (`--strict-nan` aware), loop-invariance-guarded integer associative re-association, comparison polarity inversion, `select` operand swapping, constant `rotl`/`rotr` flipping, additive constant negation (`x + c` ↔ `x - (-c)`), dominating-access-proven Wasm32 address-offset splitting (depth-0 only), and seeded Kahn topological statement rescheduling respecting data/local/memory/global/trap-chain edges.
 
 ## Build & usage
 
@@ -56,6 +56,7 @@ cargo build --release
 ./target/release/ocorp \
   --seed 2026 \
   --level balanced \
+  --wasm-version auto \
   --verify \
   --metrics-json metrics.json \
   input.wasm -o output.wasm
