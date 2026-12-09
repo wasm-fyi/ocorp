@@ -7,7 +7,7 @@
 //! strict spec-ceiling preservation, and verifies differential execution equivalence
 //! in Wasmtime (Cranelift with NaN canonicalization + fuel metering).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
@@ -19,7 +19,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use wasm_smith::{Config as SmithConfig, Module as SmithModule};
-use wasmtime::{Engine, Instance, Module, Store, Trap, Val, ValType};
+use wasmtime::{Engine, Instance, Module, OptLevel, Store, Trap, Val, ValType};
 
 const FUEL_LIMIT: u64 = 100_000;
 
@@ -286,12 +286,16 @@ fn outcomes_compatible(a: &InstOutcome, b: &InstOutcome) -> bool {
 }
 
 fn main() -> Result<()> {
-    let mut total_modules: usize = 3000;
+    let mut total_modules: Option<usize> = None;
+    let mut per_version_runs: Option<usize> = None;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--modules" {
-            total_modules = args[i + 1].parse()?;
+            total_modules = Some(args[i + 1].parse()?);
+            i += 2;
+        } else if args[i] == "--per-version" {
+            per_version_runs = Some(args[i + 1].parse()?);
             i += 2;
         } else {
             i += 1;
@@ -300,6 +304,7 @@ fn main() -> Result<()> {
 
     let mut wt_cfg = wasmtime::Config::new();
     wt_cfg.consume_fuel(true);
+    wt_cfg.cranelift_opt_level(OptLevel::None);
     wt_cfg.cranelift_nan_canonicalization(true);
     wt_cfg.wasm_simd(true);
     wt_cfg.wasm_relaxed_simd(true);
@@ -314,17 +319,19 @@ fn main() -> Result<()> {
     let engine = Engine::new(&wt_cfg).map_err(|e| anyhow!("{e:#}"))?;
 
     let t0 = Instant::now();
-    let valid_v1 = AtomicUsize::new(0);
-    let valid_v2 = AtomicUsize::new(0);
-    let valid_v3 = AtomicUsize::new(0);
+    let mods_v1 = AtomicUsize::new(0);
+    let mods_v2 = AtomicUsize::new(0);
+    let mods_v3 = AtomicUsize::new(0);
+    let runs_v1 = AtomicUsize::new(0);
+    let runs_v2 = AtomicUsize::new(0);
+    let runs_v3 = AtomicUsize::new(0);
     let total_diversifications = AtomicUsize::new(0);
     let executed_checks = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
 
-    (0..total_modules).into_par_iter().for_each(|idx| {
-        let profile = idx % 3;
+    let process_one = |idx: u64, profile: usize, target_per_ver: Option<usize>| {
         let smith_cfg = smith_config_for_profile(profile);
-        let mut rng = ChaCha8Rng::seed_from_u64(0x5eed_cafe_0000_0000 ^ (idx as u64));
+        let mut rng = ChaCha8Rng::seed_from_u64(0x5eed_cafe_0000_0000 ^ idx);
         let mut raw = vec![0u8; 4096];
         rng.fill_bytes(&mut raw);
         let mut u = Unstructured::new(&raw);
@@ -336,10 +343,21 @@ fn main() -> Result<()> {
         let Ok(ver) = detect_version(&orig) else {
             return;
         };
+        if let Some(target) = target_per_ver {
+            let cur = match ver {
+                WasmVersion::V1 => runs_v1.load(Ordering::Relaxed),
+                WasmVersion::V2 => runs_v2.load(Ordering::Relaxed),
+                WasmVersion::V3 => runs_v3.load(Ordering::Relaxed),
+                WasmVersion::Auto => usize::MAX,
+            };
+            if cur >= target {
+                return;
+            }
+        }
         match ver {
-            WasmVersion::V1 => valid_v1.fetch_add(1, Ordering::Relaxed),
-            WasmVersion::V2 => valid_v2.fetch_add(1, Ordering::Relaxed),
-            WasmVersion::V3 => valid_v3.fetch_add(1, Ordering::Relaxed),
+            WasmVersion::V1 => mods_v1.fetch_add(1, Ordering::Relaxed),
+            WasmVersion::V2 => mods_v2.fetch_add(1, Ordering::Relaxed),
+            WasmVersion::V3 => mods_v3.fetch_add(1, Ordering::Relaxed),
             WasmVersion::Auto => 0,
         };
 
@@ -347,7 +365,7 @@ fn main() -> Result<()> {
         let baseline = run_module_in_wasmtime(&engine, &orig).ok();
 
         for level in [Level::Safe, Level::Balanced, Level::Aggressive] {
-            let seed = (idx as u64).wrapping_mul(1_000_003) ^ (level as u64 + 17);
+            let seed = idx.wrapping_mul(1_000_003) ^ (level as u64 + 17);
             let cfg = Config {
                 seed,
                 level,
@@ -355,12 +373,32 @@ fn main() -> Result<()> {
                 keep_custom: false,
             };
             let res = diversify_bytes(&orig, &cfg, true);
-            total_diversifications.fetch_add(1, Ordering::Relaxed);
+            let done = total_diversifications.fetch_add(1, Ordering::Relaxed) + 1;
+            match ver {
+                WasmVersion::V1 => runs_v1.fetch_add(1, Ordering::Relaxed),
+                WasmVersion::V2 => runs_v2.fetch_add(1, Ordering::Relaxed),
+                WasmVersion::V3 => runs_v3.fetch_add(1, Ordering::Relaxed),
+                WasmVersion::Auto => 0,
+            };
+            if done.is_multiple_of(30_000) {
+                let dt = t0.elapsed().as_secs_f64();
+                eprintln!(
+                    "[progress] total={} (V1={}, V2={}, V3={}) execs={} fails={} ({:.0} runs/s, {:.1}s)",
+                    done,
+                    runs_v1.load(Ordering::Relaxed),
+                    runs_v2.load(Ordering::Relaxed),
+                    runs_v3.load(Ordering::Relaxed),
+                    executed_checks.load(Ordering::Relaxed),
+                    failures.load(Ordering::Relaxed),
+                    done as f64 / dt.max(0.001),
+                    dt,
+                );
+            }
             let out = match res {
                 Ok((bytes, _)) => bytes,
                 Err(e) => {
                     let f = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                    if f <= 10 {
+                    if f <= 20 {
                         eprintln!(
                             "[FAIL] module={idx} profile={profile} ver={ver:?} level={level:?} seed={seed}: diversify error: {e:#}"
                         );
@@ -372,7 +410,7 @@ fn main() -> Result<()> {
             // Strict spec-ceiling check
             if let Err(e) = validate_version(&out, ver) {
                 let f = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                if f <= 10 {
+                if f <= 20 {
                     eprintln!(
                         "[FAIL] module={idx} ver={ver:?} level={level:?} seed={seed}: spec-ceiling validation failed: {e:#}"
                     );
@@ -386,7 +424,7 @@ fn main() -> Result<()> {
                         executed_checks.fetch_add(1, Ordering::Relaxed);
                         if !outcomes_compatible(base_out, &div_out) {
                             let f = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                            if f <= 10 {
+                            if f <= 20 {
                                 eprintln!(
                                     "[FAIL] module={idx} ver={ver:?} level={level:?} seed={seed}: execution mismatch!\n  base={base_out:?}\n  div ={div_out:?}"
                                 );
@@ -395,7 +433,7 @@ fn main() -> Result<()> {
                     }
                     Err(e) => {
                         let f = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                        if f <= 10 {
+                        if f <= 20 {
                             eprintln!(
                                 "[FAIL] module={idx} ver={ver:?} level={level:?} seed={seed}: wasmtime compile failed on diversified output: {e:#}"
                             );
@@ -404,12 +442,46 @@ fn main() -> Result<()> {
                 }
             }
         }
-    });
+    };
+
+    if let Some(target) = per_version_runs {
+        let next_idx = AtomicU64::new(0);
+        let threads = rayon::current_num_threads();
+        (0..threads).into_par_iter().for_each(|_| loop {
+            let r1 = runs_v1.load(Ordering::Relaxed);
+            let r2 = runs_v2.load(Ordering::Relaxed);
+            let r3 = runs_v3.load(Ordering::Relaxed);
+            if r1 >= target && r2 >= target && r3 >= target {
+                break;
+            }
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            let profile = if r3 < target && (r3 <= r2 && r3 <= r1) {
+                2
+            } else if r2 < target && r2 <= r1 {
+                1
+            } else if r1 < target {
+                0
+            } else if r2 < target {
+                1
+            } else {
+                2
+            };
+            process_one(idx, profile, Some(target));
+        });
+    } else {
+        let n = total_modules.unwrap_or(3000);
+        (0..n).into_par_iter().for_each(|idx| {
+            process_one(idx as u64, idx % 3, None);
+        });
+    }
 
     let dt = t0.elapsed().as_secs_f64();
-    let v1 = valid_v1.load(Ordering::Relaxed);
-    let v2 = valid_v2.load(Ordering::Relaxed);
-    let v3 = valid_v3.load(Ordering::Relaxed);
+    let v1 = mods_v1.load(Ordering::Relaxed);
+    let v2 = mods_v2.load(Ordering::Relaxed);
+    let v3 = mods_v3.load(Ordering::Relaxed);
+    let r1 = runs_v1.load(Ordering::Relaxed);
+    let r2 = runs_v2.load(Ordering::Relaxed);
+    let r3 = runs_v3.load(Ordering::Relaxed);
     let divs = total_diversifications.load(Ordering::Relaxed);
     let execs = executed_checks.load(Ordering::Relaxed);
     let fails = failures.load(Ordering::Relaxed);
@@ -422,9 +494,16 @@ fn main() -> Result<()> {
         v2,
         v3
     );
-    println!("Diversified:     {} (safe + balanced + aggressive)", divs);
+    println!(
+        "Diversified:     {} (V1={}, V2={}, V3={})",
+        divs, r1, r2, r3
+    );
     println!("Wasmtime execs:  {}", execs);
-    println!("Elapsed:         {:.2}s", dt);
+    println!(
+        "Elapsed:         {:.2}s ({:.0} runs/s)",
+        dt,
+        divs as f64 / dt.max(0.001)
+    );
     println!("Failures:        {}", fails);
 
     if fails > 0 {
