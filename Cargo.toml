@@ -1,12 +1,12 @@
 [package]
-name = "ocorp"
+name = "oscorp"
 version = "0.1.0"
 edition = "2021"
 description = "Seeded, semantics-preserving, performance-neutral WebAssembly 1.0 / 2.0 / 3.0 bytecode diversifier"
 license = "MIT OR Apache-2.0"
 
 [[bin]]
-name = "ocorp"
+name = "oscorp"
 path = "src/main.rs"
 
 [dependencies]

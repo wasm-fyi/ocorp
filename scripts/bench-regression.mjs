@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Wasmtime (Cranelift) paired steady-state performance regression gate for `ocorp`.
+ * Wasmtime (Cranelift) paired steady-state performance regression gate for `oscorp`.
  * Measures original vs `safe`, `balanced`, and `aggressive` diversified binaries.
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const OCORP = '/Users/work/Code/Web/ocorp/target/release/ocorp';
+const OSCORP = '/Users/work/Code/Web/oscorp/target/release/oscorp';
 const WASMTIME_DIR = '/Users/work/Code/Web/wasm.fyi/adapters/wasmtime';
 const SCORP_ROOT = '/Users/work/Code/Web/scorp';
 const PUBLIC_ROOT = '/Users/work/Code/Web/wasm.fyi/corpora';
@@ -154,7 +154,7 @@ function runWasmtime(wasmPath, w, timeoutMs = 30000) {
   });
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocorp-reg-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oscorp-reg-'));
 const results = [];
 
 try {
@@ -167,7 +167,7 @@ try {
     for (const lv of LEVELS) {
       const outPath = path.join(tmpDir, `${w.id.replace(/\//g, '_')}_${lv}.wasm`);
       const mPath = path.join(tmpDir, `${w.id.replace(/\//g, '_')}_${lv}.json`);
-      execFileSync(OCORP, ['--seed', SEED, '--level', lv, '--verify', '--metrics-json', mPath, origPath, '-o', outPath], { stdio: 'pipe' });
+      execFileSync(OSCORP, ['--seed', SEED, '--level', lv, '--verify', '--metrics-json', mPath, origPath, '-o', outPath], { stdio: 'pipe' });
       variants[lv] = outPath;
       metrics[lv] = JSON.parse(fs.readFileSync(mPath, 'utf8'));
     }

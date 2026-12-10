@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Multi-engine paired steady-state & compile-time regression gate for `ocorp`.
+ * Multi-engine paired steady-state & compile-time regression gate for `oscorp`.
  * Evaluates original vs `safe`, `balanced`, and `aggressive` across:
  *   - Wasmtime (Cranelift)
  *   - V8 (Turboshaft)
@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const OCORP = '/Users/work/Code/Web/ocorp/target/release/ocorp';
+const OSCORP = '/Users/work/Code/Web/oscorp/target/release/oscorp';
 const ADAPTERS_ROOT = '/Users/work/Code/Web/wasm.fyi/adapters';
 const PUBLIC_ROOT = '/Users/work/Code/Web/wasm.fyi/corpora';
 
@@ -162,7 +162,7 @@ if (selected.length < 12) {
   }
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocorp-multi-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oscorp-multi-'));
 
 // Pre-diversify all workloads once
 const variants = new Map(); // id -> { orig, safe, balanced, aggressive }
@@ -171,7 +171,7 @@ for (const w of selected) {
   const entry = { orig: origPath };
   for (const lvl of LEVELS) {
     const outPath = path.join(tmpDir, `${w.id.replace(/\//g, '__')}.${lvl}.wasm`);
-    execFileSync(OCORP, [origPath, '-o', outPath, '--seed', SEED, '--level', lvl, '--verify'], {
+    execFileSync(OSCORP, [origPath, '-o', outPath, '--seed', SEED, '--level', lvl, '--verify'], {
       stdio: 'pipe',
     });
     entry[lvl] = outPath;

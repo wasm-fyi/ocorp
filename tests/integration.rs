@@ -1,8 +1,8 @@
-use ocorp::ir::{
+use oscorp::ir::{
     encode_mvp, validate_mvp, BlockType, ConstExpr, DataSegment, Export, ExportKind, FuncBody,
     FuncType, GlobalDef, MemArg, MemoryDef, ModuleIR, MvpOp, ValType,
 };
-use ocorp::{diversify_bytes, Config, Level};
+use oscorp::{diversify_bytes, Config, Level};
 
 fn build_rich_test_module() -> Vec<u8> {
     let mut m = ModuleIR::default();
@@ -215,7 +215,7 @@ fn strict_nan_preserves_non_const_float_order() {
             keep_custom: false,
         };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
-        let ir = ocorp::ir::parse_mvp(&out).unwrap();
+        let ir = oscorp::ir::parse_mvp(&out).unwrap();
         let fidx = ir.exports.iter().find(|e| e.name == "f").unwrap().index as usize;
         assert_eq!(
             ir.funcs[fidx].ops,
@@ -264,7 +264,7 @@ fn wasm32_overflow_offset_is_never_split() {
             keep_custom: false,
         };
         let (out, _) = diversify_bytes(&orig, &cfg, true).unwrap();
-        let ir = ocorp::ir::parse_mvp(&out).unwrap();
+        let ir = oscorp::ir::parse_mvp(&out).unwrap();
         let fidx = ir
             .exports
             .iter()
@@ -546,8 +546,8 @@ fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
     // 1. Wasm 2.0 (SIMD + bulk-memory + sign-ext + sat-trunc + multi-value)
     let v2_orig = build_wasm2_simd_bulk_module();
     assert_eq!(
-        ocorp::wasm3::detect_version(&v2_orig).unwrap(),
-        ocorp::WasmVersion::V2
+        oscorp::wasm3::detect_version(&v2_orig).unwrap(),
+        oscorp::WasmVersion::V2
     );
 
     let run_v2 = |bytes: &[u8]| -> (i32, i32) {
@@ -570,7 +570,7 @@ fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
                 keep_custom: false,
             };
             let (out, m) = diversify_bytes(&v2_orig, &cfg, true).unwrap();
-            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V2).unwrap();
+            oscorp::wasm3::validate_version(&out, oscorp::WasmVersion::V2).unwrap();
             assert_ne!(m.output_blake3, m.input_blake3);
             assert_eq!(run_v2(&out), expected_v2);
         }
@@ -579,8 +579,8 @@ fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
     // 2. Wasm 3.0 (GC structs + tail-call + multi-memory + memory64 + extended-const)
     let v3_orig = build_wasm3_tailcall_gc_mem64_module();
     assert_eq!(
-        ocorp::wasm3::detect_version(&v3_orig).unwrap(),
-        ocorp::WasmVersion::V3
+        oscorp::wasm3::detect_version(&v3_orig).unwrap(),
+        oscorp::WasmVersion::V3
     );
 
     let run_v3 = |bytes: &[u8]| -> i32 {
@@ -604,7 +604,7 @@ fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
                 keep_custom: false,
             };
             let (out, m) = diversify_bytes(&v3_orig, &cfg, true).unwrap();
-            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V3).unwrap();
+            oscorp::wasm3::validate_version(&out, oscorp::WasmVersion::V3).unwrap();
             assert_ne!(m.output_blake3, m.input_blake3);
             assert_eq!(run_v3(&out), expected_v3);
         }
@@ -618,16 +618,19 @@ fn wasm2_and_wasm3_diversify_and_execute_identically_in_wasmtime() {
         keep_custom: false,
     };
     assert!(
-        ocorp::diversify_bytes_with_version(&v3_orig, &cfg, ocorp::WasmVersion::V1, true).is_err()
+        oscorp::diversify_bytes_with_version(&v3_orig, &cfg, oscorp::WasmVersion::V1, true)
+            .is_err()
     );
     assert!(
-        ocorp::diversify_bytes_with_version(&v3_orig, &cfg, ocorp::WasmVersion::V2, true).is_err()
+        oscorp::diversify_bytes_with_version(&v3_orig, &cfg, oscorp::WasmVersion::V2, true)
+            .is_err()
     );
     assert!(
-        ocorp::diversify_bytes_with_version(&v2_orig, &cfg, ocorp::WasmVersion::V1, true).is_err()
+        oscorp::diversify_bytes_with_version(&v2_orig, &cfg, oscorp::WasmVersion::V1, true)
+            .is_err()
     );
     assert!(
-        ocorp::diversify_bytes_with_version(&v2_orig, &cfg, ocorp::WasmVersion::V3, true).is_ok()
+        oscorp::diversify_bytes_with_version(&v2_orig, &cfg, oscorp::WasmVersion::V3, true).is_ok()
     );
 }
 
@@ -696,8 +699,8 @@ fn wasm3_exception_handling_try_table_diversifies_cleanly() {
 
     let orig = m.finish();
     assert_eq!(
-        ocorp::wasm3::detect_version(&orig).unwrap(),
-        ocorp::WasmVersion::V3
+        oscorp::wasm3::detect_version(&orig).unwrap(),
+        oscorp::WasmVersion::V3
     );
 
     let mut wt_cfg = wasmtime::Config::new();
@@ -725,7 +728,7 @@ fn wasm3_exception_handling_try_table_diversifies_cleanly() {
                 keep_custom: false,
             };
             let (out, metrics) = diversify_bytes(&orig, &cfg, true).unwrap();
-            ocorp::wasm3::validate_version(&out, ocorp::WasmVersion::V3).unwrap();
+            oscorp::wasm3::validate_version(&out, oscorp::WasmVersion::V3).unwrap();
             assert_ne!(metrics.output_blake3, metrics.input_blake3);
             assert_eq!(run(&out), 42);
         }
@@ -736,8 +739,8 @@ fn wasm3_exception_handling_try_table_diversifies_cleanly() {
 fn cli_end_to_end_single_batch_and_error_handling() {
     use std::process::Command;
 
-    let bin = env!("CARGO_BIN_EXE_ocorp");
-    let tmp = std::env::temp_dir().join(format!("ocorp-cli-test-{}", std::process::id()));
+    let bin = env!("CARGO_BIN_EXE_oscorp");
+    let tmp = std::env::temp_dir().join(format!("oscorp-cli-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
@@ -766,7 +769,7 @@ fn cli_end_to_end_single_batch_and_error_handling() {
         .unwrap();
     assert!(status.success());
     let out_bytes = std::fs::read(&v1_out).unwrap();
-    ocorp::wasm3::validate_version(&out_bytes, ocorp::WasmVersion::V1).unwrap();
+    oscorp::wasm3::validate_version(&out_bytes, oscorp::WasmVersion::V1).unwrap();
     let m_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&v1_metrics).unwrap()).unwrap();
     assert!(m_json["output_blake3"].is_string());
@@ -804,7 +807,7 @@ fn cli_end_to_end_single_batch_and_error_handling() {
         .status()
         .unwrap();
     assert!(ok_status.success());
-    ocorp::wasm3::validate_version(&std::fs::read(&v3_out).unwrap(), ocorp::WasmVersion::V3)
+    oscorp::wasm3::validate_version(&std::fs::read(&v3_out).unwrap(), oscorp::WasmVersion::V3)
         .unwrap();
 
     // 3. Invalid wasm bytes rejected cleanly with non-zero exit code

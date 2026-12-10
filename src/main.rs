@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
-use ocorp::{diversify_bytes_with_version, Config, Level, Metrics, WasmVersion};
+use oscorp::{diversify_bytes_with_version, Config, Level, Metrics, WasmVersion};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -47,7 +47,7 @@ impl From<CliLevel> for Level {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ocorp",
+    name = "oscorp",
     version,
     about = "Seeded, semantics-preserving, performance-neutral WebAssembly 1.0 (MVP) bytecode diversifier"
 )]
@@ -111,7 +111,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn derive_workload_seed(master_seed: u64, workload_id: &str) -> u64 {
     let mut h = blake3::Hasher::new();
     h.update(&master_seed.to_le_bytes());
-    h.update(b"ocorp/batch/");
+    h.update(b"oscorp/batch/");
     h.update(workload_id.as_bytes());
     let out = h.finalize();
     u64::from_le_bytes(out.as_bytes()[0..8].try_into().unwrap())
@@ -176,8 +176,8 @@ fn run_batch(manifest_path: &Path, out_dir: &Path, cli: &Cli) -> Result<()> {
     }
 
     manifest["total_bytes"] = serde_json::json!(total_bytes);
-    manifest["ocorp_seed"] = serde_json::json!(cli.seed);
-    manifest["ocorp_level"] = serde_json::json!(match cli.level {
+    manifest["oscorp_seed"] = serde_json::json!(cli.seed);
+    manifest["oscorp_level"] = serde_json::json!(match cli.level {
         CliLevel::Safe => "safe",
         CliLevel::Balanced => "balanced",
         CliLevel::Aggressive => "aggressive",
@@ -205,7 +205,7 @@ fn run_batch(manifest_path: &Path, out_dir: &Path, cli: &Cli) -> Result<()> {
     }
 
     eprintln!(
-        "ocorp batch: diversified {} workloads (seed={}, total={:.2} MiB) -> {}",
+        "oscorp batch: diversified {} workloads (seed={}, total={:.2} MiB) -> {}",
         all_metrics.len(),
         cli.seed,
         total_bytes as f64 / (1024.0 * 1024.0),

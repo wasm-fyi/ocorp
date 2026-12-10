@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme-headers/header-01-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/readme-headers/header-01-light.svg">
-    <img src=".github/readme-headers/header-01-light.svg" alt="wasm.fyi — ocorp" width="100%">
+    <img src=".github/readme-headers/header-01-light.svg" alt="wasm.fyi — oscorp" width="100%">
   </picture>
 </h1>
 
@@ -13,13 +13,13 @@
   <a href="https://github.com/sponsors/JairusSW">sponsor</a>
 </p>
 
-`ocorp` is a **seeded, semantics-preserving, performance-neutral WebAssembly 1.0 / 2.0 / 3.0 bytecode diversifier** built for [wasm.fyi](https://wasm.fyi).
+`oscorp` (**ObfuScate Corpora**) is a **seeded, semantics-preserving, performance-neutral WebAssembly 1.0 / 2.0 / 3.0 bytecode diversifier** built for [wasm.fyi](https://wasm.fyi).
 
 It shuffles module layout, local indices, control-flow shapes, instruction schedules, data segments, and LEB128 encodings to defeat corpus-specific peephole/template pattern matching in WebAssembly runtimes — **without degrading steady-state execution performance** on optimizing JITs (Wasmtime/Cranelift, V8 Turboshaft, etc.).
 
-## Why ocorp?
+## Why oscorp?
 
-- **Defeats corpus-specific runtime cheating.** Public benchmark corpora make it easy to match exact module hashes, function indices, static data tables, or instruction templates (like SHA-256 rounds or inner loops) and emit hand-written native assembly. `ocorp` breaks those signatures deterministically per seed.
+- **Defeats corpus-specific runtime cheating.** Public benchmark corpora make it easy to match exact module hashes, function indices, static data tables, or instruction templates (like SHA-256 rounds or inner loops) and emit hand-written native assembly. `oscorp` breaks those signatures deterministically per seed.
 - **Performance-neutral by construction.** Built directly on `wasmparser` + `wasm-encoder` with a minimal non-normalizing `ModuleIR` and basic-block dependency DAG. Avoids heavyweight obfuscation (no VM virtualization, no control-flow flattening, no hot-loop bloat, no guard-page-breaking offsets).
 - **Eliminates >98.6% of raw 16-byte sequences.** XOR-masked static data segments (restored once via `(start)` at instantiation), legal-width overlong LEB128 immediates, dead-local prefix shifts, and unreachable decoy functions crush raw byte similarity at **0% steady-state runtime cost**.
 - **WebAssembly 1.0, 2.0, and 3.0 spec-preserving.** Auto-detects the minimum Wasm spec version of each input (`--wasm-version auto|1|2|3`) and validates every output against the same ceiling (`WasmFeatures::WASM1`, `WASM2`, or `WASM3`). Pure Wasm 1.0 (MVP) inputs run through the full MVP `ModuleIR` + DAG + XOR-data-masking pipeline; Wasm 2.0/3.0 inputs (SIMD `v128`, bulk-memory, multi-value, reference types, tail calls, GC structs/arrays, exceptions/`try_table`, multi-memory, memory64, extended-const, relaxed SIMD) run through the `wasm_encoder::reencode` pipeline. Adds zero imports and preserves exact IEEE-754, linear memory, and trapping semantics (with optional `--strict-nan` mode).
@@ -53,7 +53,7 @@ cargo build --release
 ### Single-file mode
 
 ```sh
-./target/release/ocorp \
+./target/release/oscorp \
   --seed 2026 \
   --level balanced \
   --wasm-version auto \
@@ -65,7 +65,7 @@ cargo build --release
 ### Batch corpus mode (`wasm.fyi` / `scorp` compatible)
 
 ```sh
-./target/release/ocorp \
+./target/release/oscorp \
   --batch-manifest ../wasm.fyi/corpora/manifest.json \
   --out-dir ./diversified-corpora \
   --seed 2026 \

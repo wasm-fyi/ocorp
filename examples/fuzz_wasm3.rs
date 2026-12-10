@@ -1,4 +1,4 @@
-//! `wasm-smith` differential fuzzer for `ocorp` across WebAssembly 1.0, 2.0, and 3.0.
+//! `wasm-smith` differential fuzzer for `oscorp` across WebAssembly 1.0, 2.0, and 3.0.
 //!
 //! Generates thousands of random valid Wasm 1.0 (MVP), Wasm 2.0 (SIMD, bulk-memory,
 //! multi-value, reference-types, sign-ext, sat-trunc), and Wasm 3.0 (GC, tail-calls,
@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use arbitrary::Unstructured;
-use ocorp::wasm3::{detect_version, validate_version};
-use ocorp::{diversify_bytes, Config, Level, WasmVersion};
+use oscorp::wasm3::{detect_version, validate_version};
+use oscorp::{diversify_bytes, Config, Level, WasmVersion};
 use rand::RngCore;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -486,7 +486,7 @@ fn main() -> Result<()> {
     let execs = executed_checks.load(Ordering::Relaxed);
     let fails = failures.load(Ordering::Relaxed);
 
-    println!("\n=== ocorp wasm-smith Wasm 1.0 / 2.0 / 3.0 differential fuzz ===");
+    println!("\n=== oscorp wasm-smith Wasm 1.0 / 2.0 / 3.0 differential fuzz ===");
     println!(
         "Valid modules:   {} (V1={}, V2={}, V3={})",
         v1 + v2 + v3,

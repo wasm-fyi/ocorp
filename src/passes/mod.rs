@@ -20,7 +20,7 @@ pub struct Config {
     pub keep_custom: bool,
 }
 
-/// Run the full deterministic `ocorp` diversification pipeline on `ModuleIR`.
+/// Run the full deterministic `oscorp` diversification pipeline on `ModuleIR`.
 pub fn diversify(m: &mut ModuleIR, cfg: &Config) {
     // 1. Interprocedural pass (balanced & aggressive)
     if cfg.level != Level::Safe {

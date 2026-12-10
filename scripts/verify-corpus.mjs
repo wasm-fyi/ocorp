@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Differential oracle & diversification-metrics verifier for `ocorp`.
+ * Differential oracle & diversification-metrics verifier for `oscorp`.
  *
  * Usage:
  *   node scripts/verify-corpus.mjs --corpora /Users/work/Code/Web/wasm.fyi/corpora --level balanced --seeds 1,2,3
@@ -17,7 +17,7 @@ function getArg(name, def) {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
 }
 
-const OCORP = getArg('--ocorp', '/Users/work/Code/Web/ocorp/target/release/ocorp');
+const OSCORP = getArg('--oscorp', '/Users/work/Code/Web/oscorp/target/release/oscorp');
 const CORPORA_ROOT = getArg('--corpora', '/Users/work/Code/Web/wasm.fyi/corpora');
 const LEVEL = getArg('--level', 'balanced');
 const SEEDS = getArg('--seeds', '1,2,3').split(',').map((s) => s.trim()).filter(Boolean);
@@ -27,7 +27,7 @@ const STRICT_NAN = args.includes('--strict-nan');
 const manifest = JSON.parse(fs.readFileSync(path.join(CORPORA_ROOT, 'manifest.json'), 'utf8'));
 const workloads = LIMIT > 0 ? manifest.workloads.slice(0, LIMIT) : manifest.workloads;
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocorp-verify-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oscorp-verify-'));
 let passed = 0;
 let failed = 0;
 const metricsList = [];
@@ -61,7 +61,7 @@ try {
         '-o', outWasm,
       ];
       try {
-        execFileSync(OCORP, cliArgs, { stdio: 'pipe' });
+        execFileSync(OSCORP, cliArgs, { stdio: 'pipe' });
         execFileSync('wasm-tools', ['validate', '--features=mvp', outWasm], { stdio: 'pipe' });
         const got = runInV8(outWasm, w);
         const exp = String(w.expected[0]);
@@ -102,7 +102,7 @@ const j7 = metricsList.map((m) => m.opcode_7gram_jaccard_dist);
 const sr = metricsList.map((m) => m.size_ratio);
 const fh = metricsList.filter((m) => m.nontrivial_funcs > 0).map((m) => m.canonical_func_hash_changed_ratio);
 
-console.log(`\n=== ocorp verify (${LEVEL}, ${SEEDS.length} seed(s), ${workloads.length} workloads) ===`);
+console.log(`\n=== oscorp verify (${LEVEL}, ${SEEDS.length} seed(s), ${workloads.length} workloads) ===`);
 console.log(`Passed: ${passed} / ${passed + failed} (Failed: ${failed})`);
 console.log(`Size ratio:        median=${median(sr).toFixed(3)}x, mean=${mean(sr).toFixed(3)}x, max=${Math.max(...sr).toFixed(3)}x`);
 console.log(`5-gram Jaccard:    median=${median(j5).toFixed(3)}, mean=${mean(j5).toFixed(3)}`);

@@ -1,6 +1,6 @@
-//! High-throughput in-process differential equivalence fuzzer for `ocorp`.
+//! High-throughput in-process differential equivalence fuzzer for `oscorp`.
 //!
-//! Runs `ocorp::diversify_bytes` across N random seeds per corpus workload,
+//! Runs `oscorp::diversify_bytes` across N random seeds per corpus workload,
 //! validates strict Wasm 1.0 (MVP), executes both original and diversified
 //! binaries in Wasmtime (Winch baseline JIT for ~10us compiles), and asserts
 //! bit-for-bit equality of:
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{anyhow, Context, Result};
-use ocorp::{diversify_bytes, Config, Level};
+use oscorp::{diversify_bytes, Config, Level};
 use rayon::prelude::*;
 use wasmtime::{Engine, Func, Linker, Module, Store, Strategy, Val};
 
@@ -249,7 +249,7 @@ fn main() -> Result<()> {
     let fails = failed.load(Ordering::Relaxed);
     let secs = t_fuzz.elapsed().as_secs_f64();
     println!(
-        "\n=== ocorp differential fuzz complete ===\nTotal runs: {planned} ({n_workloads} corpora x {seeds_per_workload} seeds)\nElapsed:    {secs:.2}s ({:.0} runs/sec)\nFailures:   {fails} (return values + full linear memory BLAKE3 + exported globals + strict MVP)",
+        "\n=== oscorp differential fuzz complete ===\nTotal runs: {planned} ({n_workloads} corpora x {seeds_per_workload} seeds)\nElapsed:    {secs:.2}s ({:.0} runs/sec)\nFailures:   {fails} (return values + full linear memory BLAKE3 + exported globals + strict MVP)",
         planned as f64 / secs
     );
 
